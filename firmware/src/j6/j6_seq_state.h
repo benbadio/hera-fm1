@@ -49,6 +49,7 @@ struct j6_seq_s {
     uint32_t park_at;                /* elapsed sub-tick time of the parked window start (shuffle > 0) */
     uint32_t park_len;               /* window length (ticks) of the parked window */
     uint32_t pf_pos;                 /* boundary whose window was opened early (shuffle < 0) */
+    uint32_t rng;                    /* xorshift32 state for per-step probability */
     uint8_t plain_note[J6S_PLAIN_MAX];  /* STYLE OFF notes sounding (SQ-23) */
     uint8_t park_note[J6_STEP_NOTES];   /* notes of the parked window */
     uint8_t nplain;

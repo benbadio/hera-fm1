@@ -118,7 +118,8 @@
 #define J6_CHORD_SETS 100u
 #define J6_CHORDS 12u                /* chords per set, one per key C .. B */
 #define J6_CHORD_NOTES 4u            /* notes per chord, at most */
-#define J6_STYLES 9u
+#define J6_STYLES 10u
+#define J6_STYLE_EUCLID 10u          /* bonus Euclidean rhythm style (E(k, 16)) */
 #define J6_VARS 12u
 #define J6_TABLE_STYLE_FIRST 6u      /* styles 6..9 come from the phrase tables (PH-17) */
 #define J6_TABLE_STYLES 4u
@@ -268,7 +269,9 @@ static inline uint32_t j6_phr_var(uint8_t p)
 enum { J6_CAT_ARP = 1, J6_CAT_BEAT = 2, J6_CAT_PHRASE = 3 };
 static inline uint32_t j6_style_cat(uint32_t style)
 {
-    return style <= 2u ? J6_CAT_ARP : style <= 5u ? J6_CAT_BEAT : J6_CAT_PHRASE;
+    if (style <= 2u) return J6_CAT_ARP;
+    if (style <= 5u || style == J6_STYLE_EUCLID) return J6_CAT_BEAT;
+    return J6_CAT_PHRASE;
 }
 
 /* Key codes and chord tags. A chord tag (step field `chord`, SQ-3) records which chord key entered a
@@ -659,6 +662,11 @@ void j6_phrase_set_bank(j6_phrase_t *p, const j6_phrase_bank_t *bank);   /* NULL
 void j6_phrase_set_style(j6_phrase_t *p, uint32_t style, uint32_t var);  /* 1..9, 1..12; from the next hit */
 void j6_phrase_set_vel(j6_phrase_t *p, uint32_t vel, uint32_t accent_vel); /* vELo, A.vLo (PH-8) */
 void j6_phrase_set_shuffle(j6_phrase_t *p, int32_t shuffle);           /* -90..90 (SQ-7) */
+/* Gate scale percentage (25..150, default 100 = exact J-6 gate). */
+void j6_phrase_set_gate(j6_phrase_t *p, uint32_t pct);
+/* 16-bit step mask for Euclidean style 10 variation 1..12 (bit i = 16th-note step i hits). */
+uint32_t j6_phrase_euclid_mask(uint32_t var);
+uint32_t j6_phrase_euclid_hits(uint32_t var);
 /* H := notes[0..n-1] (any order; sorted, deduplicated; with more than 4 the last 4 given are kept).
  * Pushes the immediate NOTE_OFFs / late-join NOTE_ONs of the set change into q (sub 0). */
 void j6_phrase_set_held(j6_phrase_t *p, const uint8_t *notes, uint32_t n, j6_evq_t *q);
@@ -708,6 +716,9 @@ uint32_t j6_step_key_chord(j6_pattern_t *p, uint32_t step, const uint8_t *notes,
 uint32_t j6_step_tie(j6_pattern_t *p, uint32_t step, uint8_t *target);
 /* SQ-15: the step's phrase byte (bit 7 = STYLE flag) */
 void j6_step_set_phrase(j6_pattern_t *p, uint32_t step, uint32_t phrase);
+/* Per-step play probability encoded in step->spare (0 = 100%, 1..9 = 10..90%). */
+uint32_t j6_step_prob_pct(const j6_step_t *s);
+void j6_step_set_prob(j6_pattern_t *p, uint32_t step, uint32_t pct);
 void j6_pattern_insert(j6_pattern_t *p, uint32_t step);  /* SQ-42 INSR */
 void j6_pattern_dupl(j6_pattern_t *p);                   /* SQ-43 DUPL */
 void j6_pattern_set_last(j6_pattern_t *p, uint32_t last); /* clamped to 1..64 */
@@ -831,8 +842,9 @@ enum {
     /* the phrase controls: outside step edit the current pattern's phrase (PH-20), in step edit the
        selected step's phrase (SQ-15) */
     J6_P_STYLE_ON,        /* STYLE [ON] 0/1 */
-    J6_P_STYLE,           /* STYLE knob 1..9 */
+    J6_P_STYLE,           /* STYLE knob 1..10 */
     J6_P_VAR,             /* VARIATION knob 1..12 */
+    J6_P_PHR_GATE,        /* phrase gate scale 25..150 % (default 100) */
     /* globals (saved automatically, PS-3) */
     J6_P_CH, J6_P_SYNC, J6_P_THRU, J6_P_TXPC, J6_P_RXPC, J6_P_PCCH, J6_P_VELO, J6_P_TUNE10, J6_P_USBD,
     J6_P_ALNK, J6_P_CNTI,

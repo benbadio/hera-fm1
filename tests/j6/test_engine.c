@@ -1914,6 +1914,37 @@ static void test_owner_decisions(void)
     apply();
 }
 
+static void test_phrase_studio_and_prob(void)
+{
+    uint32_t from, n;
+    eng();
+    j6_engine_set(J6_P_STYLE, J6_STYLE_EUCLID);
+    j6_engine_set(J6_P_VAR, 4);                            /* E(5,16) */
+    j6_engine_set(J6_P_STYLE_ON, 1);
+    j6_engine_set(J6_P_PHR_GATE, 60);
+    apply();
+    CHECK_EQ(j6_engine_get(J6_P_STYLE), (int32_t)J6_STYLE_EUCLID);
+    CHECK_EQ(j6_engine_get(J6_P_PHR_GATE), 60);
+    from = TLN;
+    j6_engine_key(0, 1);
+    run_ticks(J6_TICKS_BAR);
+    j6_engine_key(0, 0);
+    apply();
+    n = notes_of(J6_SRC_PHRASE_LIVE, from);
+    CHECK_EQ(n, 5u);
+    CHECK(tap_balanced());
+    /* Step probability helper */
+    {
+        j6_pattern_t pat;
+        j6_pattern_init(&pat);
+        CHECK_EQ(j6_step_prob_pct(&pat.step[0]), 100u);
+        j6_step_set_prob(&pat, 0, 50);
+        CHECK_EQ(j6_step_prob_pct(&pat.step[0]), 50u);
+        j6_step_set_prob(&pat, 0, 100);
+        CHECK_EQ(j6_step_prob_pct(&pat.step[0]), 100u);
+    }
+}
+
 int main(void)
 {
     RUN(test_chord_key_block_chord);
@@ -1944,5 +1975,6 @@ int main(void)
     RUN(test_pattern_change_mid_pattern);
     RUN(test_delay_sync_engine);
     RUN(test_voice_sharing_render);
+    RUN(test_phrase_studio_and_prob);
     return j6t_report("engine");
 }

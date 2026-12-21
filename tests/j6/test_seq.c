@@ -221,8 +221,8 @@ static int ts_step_valid(const j6_step_t *s)
     if ((mask == 0) != (s->chord == J6_NO_CHORD)) return 0;
     if (s->chord != J6_NO_CHORD && (s->chord & 0x0Fu) >= 12) return 0;
     if (k && (s->flags & J6_STF_TIE)) return 0;
-    if ((s->phrase & 0x7Fu) >= 108) return 0;
-    if (s->spare) return 0;
+    if ((s->phrase & 0x7Fu) >= J6_STYLES * J6_VARS) return 0;
+    if (s->spare > 9u) return 0;
     return 1;
 }
 
@@ -233,7 +233,7 @@ static int ts_pattern_valid(const j6_pattern_t *p)
     if (p->last < 1 || p->last > 64) return 0;
     if (p->beat > J6_BEAT_8) return 0;
     if (p->shuffle < -90 || p->shuffle > 90) return 0;
-    if ((p->phrase & 0x7Fu) >= 108) return 0;
+    if ((p->phrase & 0x7Fu) >= J6_STYLES * J6_VARS) return 0;
     if (p->sound > 63 || p->vol > 127 || p->tran < -12 || p->tran > 12 || p->dsync > 1) return 0;
     if (p->avel < 1 || p->avel > 127 || p->pchg > 8 || p->sclk > 7) return 0;
     for (i = 0; i < 8; i++)
@@ -980,7 +980,7 @@ static void test_decode_garbage(void)
     b[2] = 0xFF;
     b[3] = 200;
     b[5] = 0x80;                         /* -128 */
-    b[6] = 108;                          /* off, code 108: out of range */
+    b[6] = J6_STYLES * J6_VARS;          /* off, code out of range */
     b[9] = 0x80;
     CHECK_EQ(j6_pattern_decode(&p, b), 0);
     CHECK_EQ(p.tempo10, J6_TEMPO10_MAX);
@@ -996,7 +996,7 @@ static void test_decode_garbage(void)
         s0[4] = 0x50 | 0x0E;             /* chord bits on slots 0 and 2, junk bits 1..3 */
         s0[5] = 0x7F;                    /* bad phrase code, flag off */
         s0[6] = j6_chord_tag(0, 0);
-        s0[7] = 9;                       /* spare */
+        s0[7] = 99;                      /* out-of-range probability resets to 0 (100%) */
         s1[0] = 60; s1[1] = 60; s1[2] = 64; s1[3] = 0xFF;
         s1[4] = J6_STF_TIE;              /* tie and notes: the notes win */
         s1[5] = 0; s1[6] = 0xFF; s1[7] = 0;
