@@ -22,9 +22,9 @@
 #define FELUCCA_ID "FM-1_4310100"
 #endif
 
-/* storage: 65 sectors of 4 KiB in Felucca's data area (patterns 0..63, then the globals) */
+/* storage: 66 sectors of 4 KiB in Felucca's data area (patterns 0..63, globals, user chord sets) */
 #define APP_STORE_LO 0x00097000u
-#define APP_STORE_HI (APP_STORE_LO + 65u * 0x1000u)
+#define APP_STORE_HI (APP_STORE_LO + 66u * 0x1000u)
 #include "hera_wordmark.h"
 #include "platform.c"
 
@@ -58,7 +58,7 @@ static void app_audio(int32_t *out, uint32_t n)
 /* ---- storage: one sector per slot: {magic, length, crc32} then the data --------------------------- */
 #define HERA_MAGIC 0x41524548u               /* "HERA" */
 #ifdef DINGHY_HOST
-static uint8_t host_flash[65][4096];
+static uint8_t host_flash[66][4096];
 static int hs_read(uint32_t off, void *d, uint32_t n)
 {
     uint32_t s = (off - APP_STORE_LO) / 4096u, o = (off - APP_STORE_LO) % 4096u;
@@ -100,7 +100,7 @@ static int store_read(void *ctx, uint32_t slot, uint8_t *buf, uint32_t len)
 {
     uint32_t h[3], off = APP_STORE_LO + slot * 0x1000u;
     (void)ctx;
-    if (!flash_ok || slot > J6_SLOT_GLOBAL || len > 4096u - sizeof h) return -1;
+    if (!flash_ok || slot > J6_SLOT_USER_CHORDS || len > 4096u - sizeof h) return -1;
     if (hs_read(off, h, sizeof h) || h[0] != HERA_MAGIC || h[1] != len) return -1;
     if (hs_read(off + sizeof h, buf, len) || crc32(buf, len) != h[2]) return -1;
     return 0;
@@ -110,7 +110,7 @@ static int store_write(void *ctx, uint32_t slot, const uint8_t *buf, uint32_t le
     uint32_t h[3], off = APP_STORE_LO + slot * 0x1000u;
     int rc;
     (void)ctx;
-    if (!flash_ok || slot > J6_SLOT_GLOBAL || len > 4096u - sizeof h) return -1;
+    if (!flash_ok || slot > J6_SLOT_USER_CHORDS || len > 4096u - sizeof h) return -1;
     h[0] = HERA_MAGIC;
     h[1] = len;
     h[2] = crc32(buf, len);
@@ -163,9 +163,26 @@ static void enc_presets(int32_t d, const j6_status_t *s)
     if (pg == PG_SETTINGS) {
         settings_move(d);
     } else if (pg == PG_CHORDS) {
-        int32_t v = (j6_engine_get(J6_P_CHORD_SET) + d + 1000) % (int32_t)J6_CHORD_SETS;
+        int32_t cur = j6_engine_get(J6_P_CHORD_SET), v;
+        if (ui.glo) {
+            if (cur >= (int32_t)J6_CHORD_SETS) v = d > 0 ? 0 : (int32_t)j6_chord_next_genre(J6_CHORD_SETS - 1u, -1);
+            else if (d > 0 && cur >= 95) v = (int32_t)J6_CHORD_SETS;   /* jump to User sets */
+            else v = (int32_t)j6_chord_next_genre((uint32_t)cur, d);
+        } else {
+            v = (cur + d + (int32_t)J6_TOTAL_CHORD_SETS * 10) % (int32_t)J6_TOTAL_CHORD_SETS;
+        }
         j6_engine_set(J6_P_CHORD_SET, v);
-        popup_num("Chord set", v + 1);
+        if (v >= (int32_t)J6_CHORD_SETS) {
+            char ub[8];
+            ub[0] = 'U';
+            ub[1] = (char)('1' + (v - (int32_t)J6_CHORD_SETS));
+            ub[2] = 0;
+            ui_popup("User set", ub);
+        } else if (ui.glo) {
+            ui_popup("Genre", j6_chord_genre((uint32_t)v));
+        } else {
+            popup_num("Chord set", v + 1);
+        }
     } else if (pg == PG_SOUNDS) {              /* a sound a detent, GLO a bank */
         j6_engine_set(J6_P_SOUND, clampi(j6_engine_get(J6_P_SOUND) + d * (ui.glo ? 8 : 1), 0, (int32_t)J6_SOUNDS - 1));
     } else if (pg == PG_PATTERNS) {
@@ -297,6 +314,22 @@ static void buttons(const j6_status_t *s)
         ui_popup("Phrase", s->style_on ? "off" : "on");
     }
     if (pr & BTN(BTN_REC)) {
+        uint32_t cset = (uint32_t)j6_engine_get(J6_P_CHORD_SET);
+        if (ui.page == PG_CHORDS && (ui.glo || cset >= J6_CHORD_SETS)) {
+            uint32_t uset = cset >= J6_CHORD_SETS ? cset - J6_CHORD_SETS : 0u;
+            uint32_t slot = s->last_chord != J6_NO_CHORD ? j6_chord_tag_idx(s->last_chord)
+                            : s->last_note != J6_NO_NOTE ? (uint32_t)(s->last_note % 12u) : 0u;
+            if (j6_engine_capture_chord(uset, slot) > 0u) {
+                char msg[16], *mp = h_cat(msg, "U");
+                mp = h_num(mp, (int32_t)uset + 1);
+                mp = h_cat(mp, " ");
+                h_cat(mp, NOTE_NM[slot]);
+                ui_popup("Captured chord", msg);
+            } else {
+                ui_popup("Hold notes", "then press REC");
+            }
+            return;
+        }
         if (s->seq_state == J6_SEQ_STOPPED) ui_popup("Record ready", "press PLAY");
         else if (s->seq_state == J6_SEQ_PLAYING) ui_popup(s->recording ? "Recording off" : "Recording on", s->recording ? "still playing" : "");
         else ui_popup("Record off", "");

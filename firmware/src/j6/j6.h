@@ -116,6 +116,8 @@
 #define J6_SOUNDS 64u
 #define J6_KNOBS 8u
 #define J6_CHORD_SETS 100u
+#define J6_USER_CHORD_SETS 8u        /* custom user chord sets 100..107 (U1..U8) */
+#define J6_TOTAL_CHORD_SETS (J6_CHORD_SETS + J6_USER_CHORD_SETS)
 #define J6_CHORDS 12u                /* chords per set, one per key C .. B */
 #define J6_CHORD_NOTES 4u            /* notes per chord, at most */
 #define J6_STYLES 9u
@@ -612,6 +614,8 @@ uint32_t j6_chord_notes(uint32_t set, int32_t key, int32_t oct, int32_t key_tr,
 
 const char *j6_chord_name(uint32_t set, uint32_t idx);   /* "Cadd9"; "" if out of range */
 const char *j6_chord_genre(uint32_t set);               /* "Pop"; "" if out of range */
+/* Jump to the first set of the next (dir > 0) or previous (dir < 0) distinct genre among 0..99. */
+uint32_t j6_chord_next_genre(uint32_t set, int32_t dir);
 
 /* "C4", "F#3", "C-1" (C-1: C4 = 60) into buf; "--" for a note above 127 */
 void j6_note_name(uint32_t note, char buf[5]);
@@ -806,6 +810,9 @@ uint32_t j6_synth_fx_idle(const j6_synth_t *s);  /* 1 = delay, reverb and chorus
  * read / write return 0 on success. The firmware maps a slot to one 4 KiB flash sector with a length and
  * a CRC; the host tests use RAM. NULL store = nothing persists. */
 #define J6_SLOT_GLOBAL 64u
+#define J6_SLOT_USER_CHORDS 65u
+#define J6_UCHORD_FORMAT 1u
+#define J6_UCHORD_BYTES (1u + J6_USER_CHORD_SETS * J6_CHORDS * J6_CHORD_NOTES) /* 385 bytes */
 typedef struct {
     int (*read)(void *ctx, uint32_t slot, uint8_t *buf, uint32_t len);
     int (*write)(void *ctx, uint32_t slot, const uint8_t *buf, uint32_t len);
@@ -918,6 +925,15 @@ void j6_engine_status(j6_status_t *st);
 const j6_pattern_t *j6_engine_pattern(uint32_t idx);   /* read-only view of a working copy (UI) */
 const j6_synth_t *j6_engine_synth(void);         /* read-only view of the engine's synth (j6_synth_state.h:
                                                     host tests, a voice meter); may be one block old */
+/* Chord helpers covering both built-in (0..99) and custom user chord sets (100..107). */
+uint32_t j6_engine_chord_raw(uint32_t set, uint32_t idx, uint8_t out[J6_CHORD_NOTES]);
+uint32_t j6_engine_chord_notes(uint32_t set, int32_t key, int32_t oct, int32_t key_tr,
+                               uint8_t out[J6_CHORD_NOTES], uint8_t *tag);
+void j6_engine_chord_label(uint32_t set, uint32_t idx, char out[12]);
+/* Store 1..4 notes into user chord set `uset` (0..7), key `idx` (0..11); marks user chords dirty. */
+int32_t j6_engine_user_chord_set(uint32_t uset, uint32_t idx, const uint8_t *notes, uint32_t n);
+/* Copy currently held notes (or last played chord) into user chord set `uset` slot `idx`. Returns count. */
+uint32_t j6_engine_capture_chord(uint32_t uset, uint32_t idx);
 /* main loop: deferred storage work (PATTERN_COPY, global settings once silent for 2 s), Active Sensing */
 void j6_engine_poll(void);
 /* PS-1 WRITE: the current pattern (all = 0) or every pattern (all = 1), and the global settings if they

@@ -1182,6 +1182,19 @@ static void test_note_name(void)
     CHECK_EQ(bad, 0);
 }
 
+static void test_next_genre(void)
+{
+    uint32_t s = 0, next, prev;
+    next = j6_chord_next_genre(s, 1);
+    CHECK(next < J6_CHORD_SETS);
+    CHECK(strcmp(j6_chord_genre(s), j6_chord_genre(next)) != 0);
+    prev = j6_chord_next_genre(next, -1);
+    CHECK_EQ(prev, 0u);
+    /* out-of-range wraps cleanly */
+    CHECK_EQ(j6_chord_next_genre(100, 1), 0u);
+    CHECK_EQ(j6_chord_next_genre(100, -1), 99u);
+}
+
 int main(void)
 {
     RUN(test_table_shape);
@@ -1199,5 +1212,6 @@ int main(void)
     RUN(test_names);
     RUN(test_genres);
     RUN(test_note_name);
+    RUN(test_next_genre);
     return j6t_report("chord");
 }
