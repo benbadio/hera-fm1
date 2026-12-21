@@ -244,6 +244,22 @@ void j6_step_set_phrase(j6_pattern_t *p, uint32_t step, uint32_t phrase)
     p->step[step].phrase = (uint8_t)phrase;
 }
 
+uint32_t j6_step_prob_pct(const j6_step_t *s)
+{
+    if (!s || s->spare == 0u || s->spare > 9u) return 100u;
+    return (uint32_t)s->spare * 10u;
+}
+
+void j6_step_set_prob(j6_pattern_t *p, uint32_t step, uint32_t pct)
+{
+    if (!p || step >= J6_STEPS) return;
+    if (pct >= 100u) p->step[step].spare = 0u;
+    else {
+        uint32_t v = (pct + 5u) / 10u;
+        p->step[step].spare = (uint8_t)(v < 1u ? 1u : v > 9u ? 9u : v);
+    }
+}
+
 /* ---- pattern edit (SQ-5, SQ-42, SQ-43) ------------------------------------------------------------ */
 
 /* SQ-42 INSR: `step` and the steps after it move one later, step 64 is lost, last + 1 */
@@ -255,6 +271,17 @@ void j6_pattern_insert(j6_pattern_t *p, uint32_t step)
     j6_step_clear(&p->step[step]);
     last = j6s_last(p) + 1u;
     p->last = (uint8_t)(last > J6_STEPS ? J6_STEPS : last);
+}
+
+/* Inverse of INSR: remove `step`, pull later steps one earlier, clear step 64, last - 1 (min 1) */
+void j6_pattern_delete_step(j6_pattern_t *p, uint32_t step)
+{
+    uint32_t i, last;
+    if (!p || step >= J6_STEPS) return;
+    for (i = step; i + 1u < J6_STEPS; i++) p->step[i] = p->step[i + 1u];
+    j6_step_clear(&p->step[J6_STEPS - 1u]);
+    last = j6s_last(p);
+    if (last > 1u && step < last) p->last = (uint8_t)(last - 1u);
 }
 
 /* SQ-43 DUPL: steps 1..last copied to last+1..2*last, stopping at step 64; last doubles (at most 64) */
@@ -354,7 +381,7 @@ uint32_t j6_pattern_encode(const j6_pattern_t *p, uint8_t out[J6_PAT_BYTES])
         b[4] = st->flags;
         b[5] = st->phrase;
         b[6] = st->chord;
-        b[7] = 0;                        /* spare */
+        b[7] = st->spare <= 9u ? st->spare : 0u; /* step probability 0 = 100%, 1..9 = 10..90% */
     }
     return J6_PAT_BYTES;
 }
@@ -409,7 +436,7 @@ int32_t j6_pattern_decode(j6_pattern_t *p, const uint8_t in[J6_PAT_BYTES])
         j6s_put(st, v, k, cm);
         if (j6_step_count(st)) st->flags = (uint8_t)(st->flags & ~J6_STF_TIE);
         st->phrase = j6s_phr_fix(b[5]);
-        st->spare = 0;
+        st->spare = b[7] <= 9u ? b[7] : 0u;
     }
     return 0;
 }

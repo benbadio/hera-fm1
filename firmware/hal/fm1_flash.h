@@ -53,7 +53,10 @@ static inline void *fl_far(void *p) { void *volatile q = p; return q; }
 #define FL_RANGE_OK(off, n) (FL_STORE_OK(off, n) || FL_IN(off, n, FL_OTA_LO, FL_OTA_HI))
 #endif
 
-typedef struct { uint32_t sfc_con, spi_con; } fl_saved_t;
+#define FL_PLAIN_LO     0x00093000u                /* unencrypted XIP data window */
+#define FL_PLAIN_HI     0x00100000u
+
+typedef struct { uint32_t sfc_con, spi_con; uint8_t err; } fl_saved_t;
 
 RAMINL void fl_csync(void) { __asm__ volatile("csync" ::: "memory"); }
 RAMINL void fl_cache_idle(void) { while (!(CACHE_CON & 0x4000u)) ; }
@@ -74,24 +77,26 @@ RAMINL int fl_spi_wait(void)
     SPI0_CON |= 0x4000u;
     return n ? 0 : -1;
 }
-RAMINL void fl_tx(uint8_t b)
+RAMINL void fl_tx(fl_saved_t *s, uint8_t b)
 {
     SPI0_CON |= 8u; SPI0_CON &= ~0x1000u;
-    SPI0_BUF = b; fl_spi_wait();
+    SPI0_BUF = b;
+    if (fl_spi_wait()) s->err = 1;
     SPI0_CON &= ~8u;
 }
-RAMINL uint8_t fl_rx(void)
+RAMINL uint8_t fl_rx(fl_saved_t *s)
 {
     uint8_t v;
     SPI0_CON |= 8u; SPI0_CON |= 0x1000u;
-    SPI0_BUF = 0xFFu; fl_spi_wait();
+    SPI0_BUF = 0xFFu;
+    if (fl_spi_wait()) s->err = 1;
     v = (uint8_t)SPI0_BUF;
     SPI0_CON &= ~8u;
     return v;
 }
-RAMINL void fl_addr(uint32_t a) { fl_tx((uint8_t)(a >> 16)); fl_tx((uint8_t)(a >> 8)); fl_tx((uint8_t)a); }
-RAMINL uint8_t fl_rdsr(uint8_t cmd) { uint8_t v; fl_cs(0); fl_tx(cmd); v = fl_rx(); fl_cs(1); return v; }
-RAMINL void fl_wren(void) { fl_cs(0); fl_tx(0x06); fl_cs(1); }
+RAMINL void fl_addr(fl_saved_t *s, uint32_t a) { fl_tx(s, (uint8_t)(a >> 16)); fl_tx(s, (uint8_t)(a >> 8)); fl_tx(s, (uint8_t)a); }
+RAMINL uint8_t fl_rdsr(fl_saved_t *s, uint8_t cmd) { uint8_t v; fl_cs(0); fl_tx(s, cmd); v = fl_rx(s); fl_cs(1); return v; }
+RAMINL void fl_wren(fl_saved_t *s) { fl_cs(0); fl_tx(s, 0x06); fl_cs(1); }
 
 RAMINL int fl_enter(fl_saved_t *s)
 {
@@ -99,6 +104,7 @@ RAMINL int fl_enter(fl_saved_t *s)
     fl_cache_idle();
     s->sfc_con = SFC_CON;
     s->spi_con = SPI0_CON;
+    s->err = 0;
     mode = (s->sfc_con >> 8) & 0xFu;
     if (mode == 6u || mode == 7u)                 /* continuous-read XIP: not handled here */
         return -1;
@@ -131,13 +137,16 @@ RAMINL void fl_inval(uint32_t off, uint32_t len)
         fl_cache_idle();
     }
 }
-RAMINL int fl_wait_ready(uint32_t max_us, uint32_t *took_us)
+RAMINL int fl_wait_ready(fl_saved_t *s, uint32_t max_us, uint32_t *took_us)
 {
     uint32_t t0 = T4_CNT, dt;
     for (;;) {
+        uint8_t sr;
         dt = (T4_CNT - t0) / 24u;
-        if (!(fl_rdsr(0x05) & 1u)) { *took_us = dt; return 0; }
-        if (dt > max_us) { *took_us = dt; return -4; }
+        sr = fl_rdsr(s, 0x05);
+        if (s->err) { if (took_us) *took_us = dt; return -5; }
+        if (!(sr & 1u)) { if (took_us) *took_us = dt; return 0; }
+        if (dt > max_us) { if (took_us) *took_us = dt; return -4; }
     }
 }
 
@@ -155,34 +164,36 @@ static RAMFN uint32_t fl_jedec_ram(void)                 /* expect 0x856014 or 0
 {
     fl_saved_t s; uint32_t id;
     if (fl_enter(&s)) return 0;
-    fl_cs(0); fl_tx(0x9F);
-    id = (uint32_t)fl_rx() << 16; id |= (uint32_t)fl_rx() << 8; id |= fl_rx();
+    fl_cs(0); fl_tx(&s, 0x9F);
+    id = (uint32_t)fl_rx(&s) << 16; id |= (uint32_t)fl_rx(&s) << 8; id |= fl_rx(&s);
     fl_cs(1);
     fl_exit(&s);
-    return id;
+    return s.err ? 0u : id;
 }
 
 static RAMFN uint32_t fl_status_ram(void)                /* SR1 | SR2 << 8 */
 {
     fl_saved_t s; uint32_t v;
     if (fl_enter(&s)) return 0xFFFFFFFFu;
-    v = fl_rdsr(0x05) | ((uint32_t)fl_rdsr(0x35) << 8);
+    v = fl_rdsr(&s, 0x05) | ((uint32_t)fl_rdsr(&s, 0x35) << 8);
     fl_exit(&s);
-    return v;
+    return s.err ? 0xFFFFFFFFu : v;
 }
 
 static RAMFN int fl_erase4k_ram(uint32_t off, uint32_t *took_us)
 {
-    fl_saved_t s; int rc;
+    fl_saved_t s; int rc; uint8_t sr;
     if (!FL_RANGE_OK(off, 0x1000u) || (off & 0xFFFu))
         return -1;
     if (fl_enter(&s)) return -2;
-    fl_wren();
-    if (!(fl_rdsr(0x05) & 2u)) rc = -3;           /* WEL did not set */
+    fl_wren(&s);
+    sr = fl_rdsr(&s, 0x05);
+    if (s.err) rc = -5;
+    else if (!(sr & 2u)) rc = -3;                 /* WEL did not set */
     else {
-        fl_cs(0); fl_tx(0x20); fl_addr(off); fl_cs(1);
+        fl_cs(0); fl_tx(&s, 0x20); fl_addr(&s, off); fl_cs(1);
         fl_inval(off, 4096u);
-        rc = fl_wait_ready(500000u, took_us);     /* generic NOR max 400 ms */
+        rc = s.err ? -5 : fl_wait_ready(&s, 500000u, took_us);   /* generic NOR max 400 ms */
     }
     fl_exit(&s);
     return rc;
@@ -190,18 +201,20 @@ static RAMFN int fl_erase4k_ram(uint32_t off, uint32_t *took_us)
 
 static RAMFN int fl_prog_ram(uint32_t off, const uint8_t *src, uint32_t n, uint32_t *took_us)
 {
-    fl_saved_t s; int rc; uint32_t i;
+    fl_saved_t s; int rc; uint32_t i; uint8_t sr;
     if (!FL_RANGE_OK(off, n) ||
         n == 0 || n > 256u || ((off & 0xFFu) + n) > 256u) return -1;    /* one page, no wrap */
     if (fl_enter(&s)) return -2;
-    fl_wren();
-    if (!(fl_rdsr(0x05) & 2u)) rc = -3;
+    fl_wren(&s);
+    sr = fl_rdsr(&s, 0x05);
+    if (s.err) rc = -5;
+    else if (!(sr & 2u)) rc = -3;
     else {
-        fl_cs(0); fl_tx(0x02); fl_addr(off);
-        for (i = 0; i < n; i++) fl_tx(src[i]);
+        fl_cs(0); fl_tx(&s, 0x02); fl_addr(&s, off);
+        for (i = 0; i < n; i++) fl_tx(&s, src[i]);
         fl_cs(1);
         fl_inval(off, n);
-        rc = fl_wait_ready(10000u, took_us);      /* generic NOR max 3 ms */
+        rc = s.err ? -5 : fl_wait_ready(&s, 10000u, took_us);    /* generic NOR max 3 ms */
     }
     fl_exit(&s);
     return rc;
@@ -211,30 +224,68 @@ static RAMFN int fl_read_ram(uint32_t off, uint8_t *dst, uint32_t n)   /* 0x0B f
 {
     fl_saved_t s; uint32_t i;
     if (fl_enter(&s)) return -2;
-    fl_cs(0); fl_tx(0x0B); fl_addr(off); fl_tx(0xFF);
-    for (i = 0; i < n; i++) dst[i] = fl_rx();
+    fl_cs(0); fl_tx(&s, 0x0B); fl_addr(&s, off); fl_tx(&s, 0xFF);
+    for (i = 0; i < n; i++) dst[i] = fl_rx(&s);
     fl_cs(1);
     fl_exit(&s);
-    return 0;
+    return s.err ? -5 : 0;
 }
 
 /* ---- XIP side (normal .text) ---- */
+
+/* Save whether IRQs were enabled before cli by observing whether cli changed
+ * icfg or psr, so irq_restore() never re-enables interrupts when called with
+ * IRQs already off (early boot, recovery mode, nested sections). */
+static inline uint32_t irq_save(void)
+{
+    uint32_t ia, ib, pa, pb;
+    __asm__ volatile("%0 = icfg\n\t%1 = psr\n\tcli\n\tcsync\n\t%2 = icfg\n\t%3 = psr"
+                     : "=&r"(ia), "=&r"(pa), "=&r"(ib), "=r"(pb) :: "memory");
+    return (ia ^ ib) | (pa ^ pb);
+}
+static inline void irq_restore(uint32_t f)
+{
+    if (f) __asm__ volatile("csync\n\tsti" ::: "memory");
+}
+
+static uint8_t fl_plain_ready;
 
 /* Once at boot, before any XIP read of the data region: map the data area
  * as an unencrypted XIP window (as the SDK's IOCTL_SET_VM_INFO does). */
 static void fl_plain_window_init(void)
 {
+    uint32_t f;
     SFCENC_CON &= (uint8_t)~2u;
-    SFCENC_UNENC_L = FL_XIP(0x93000u);            /* 0x0208F000 */
+    SFCENC_UNENC_L = FL_XIP(FL_PLAIN_LO);         /* 0x0208F000 */
     SFCENC_UNENC_H = 0x07FFFFFFu;
     SFCENC_CON |= 2u;
-    __asm__ volatile("cli" ::: "memory");
-    fl_inval(0x93000u, 0x100000u - 0x93000u);     /* drop any decrypted lines */
-    __asm__ volatile("csync\n\tsti" ::: "memory");
+    f = irq_save();
+    fl_inval(FL_PLAIN_LO, FL_PLAIN_HI - FL_PLAIN_LO);   /* drop any decrypted lines */
+    irq_restore(f);
+    fl_plain_ready = 1;
 }
 
-static inline uint32_t irq_save(void) { __asm__ volatile("cli" ::: "memory"); return 0; }
-static inline void irq_restore(uint32_t f) { (void)f; __asm__ volatile("csync\n\tsti" ::: "memory"); }
+static int fl_can_xip(uint32_t off, uint32_t n)
+{
+    return fl_plain_ready && FL_IN(off, n, FL_PLAIN_LO, FL_PLAIN_HI);
+}
+
+static void fl_read_xip(uint32_t off, void *dst, uint32_t n)
+{
+    const volatile uint8_t *p = (const volatile uint8_t *)FL_XIP(off);
+    uint8_t *d = (uint8_t *)dst;
+    uint32_t i;
+    for (i = 0; i < n; i++) d[i] = p[i];
+}
+
+/* Read back through XIP (needs fl_plain_window_init) and compare. */
+static int fl_verify_xip(uint32_t off, const uint8_t *ref, uint32_t n)
+{
+    const volatile uint8_t *p = (const volatile uint8_t *)FL_XIP(off);
+    uint32_t i;
+    for (i = 0; i < n; i++) if (p[i] != ref[i]) return -(int)(i + 1);
+    return 0;
+}
 
 static int fl_erase4k(uint32_t off, uint32_t *took_us)
 {
@@ -246,7 +297,8 @@ static int fl_erase4k(uint32_t off, uint32_t *took_us)
 
 static int fl_write(uint32_t off, const uint8_t *src_ram, uint32_t n)
 {
-    uint32_t took;
+    uint32_t off0 = off, n0 = n, took;
+    const uint8_t *src0 = src_ram;
     while (n) {
         uint32_t chunk = 256u - (off & 0xFFu);
         int rc;
@@ -258,14 +310,7 @@ static int fl_write(uint32_t off, const uint8_t *src_ram, uint32_t n)
         if (rc) return rc;
         off += chunk; src_ram += chunk; n -= chunk;
     }
-    return 0;
-}
-
-/* Read back through XIP (needs fl_plain_window_init) and compare. */
-static int fl_verify_xip(uint32_t off, const uint8_t *ref, uint32_t n)
-{
-    const volatile uint8_t *p = (const volatile uint8_t *)FL_XIP(off);
-    uint32_t i;
-    for (i = 0; i < n; i++) if (p[i] != ref[i]) return -(int)(i + 1);
+    if (fl_can_xip(off0, n0) && fl_verify_xip(off0, src0, n0) != 0)
+        return -6;
     return 0;
 }

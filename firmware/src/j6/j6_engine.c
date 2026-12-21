@@ -100,8 +100,18 @@ struct j6e_state {
     uint32_t have_store;
 
     j6_global_t g;
+    uint8_t midi_opts;
     uint32_t g_dirty, g_changed;     /* PS-3 */
     uint32_t copy_save[2];           /* SQ-45 destinations to write (bit per pattern) */
+    uint8_t uchords[J6_USER_CHORD_SETS][J6_CHORDS][J6_CHORD_NOTES];
+    uint32_t uc_dirty, uc_changed;
+    /* song / pattern chain */
+    j6_chain_step_t chain[J6_CHAIN_MAX];
+    uint8_t chain_len, chain_on, chain_pos, chain_rep;
+    uint8_t sx_half[272];            /* SysEx backup/restore half-0 staging buffer */
+    uint8_t sx_slot, sx_have0;
+    j6_pattern_t undo_pat;           /* 1-level undo/redo snapshot (536 bytes) */
+    uint8_t undo_idx, undo_valid;
 
     /* panel */
     int8_t oct;
@@ -109,6 +119,7 @@ struct j6e_state {
     uint8_t chord;                   /* CHORD mode */
     uint8_t sel;                     /* step edit selection, J6_NONE */
     uint8_t kstyle, kvar;            /* STYLE / VARIATION knob positions */
+    uint8_t phr_gate;                /* live/seq phrase gate scale 25..150 % */
     uint8_t last_note, last_chord;
     uint8_t booting;
 
@@ -117,7 +128,12 @@ struct j6e_state {
     int8_t koct[J6_KEY_COUNT];       /* octave, KEY and chord set at the key's last press */
     int8_t ktr[J6_KEY_COUNT];
     uint8_t kset[J6_KEY_COUNT];
+    uint8_t knotes[J6_KEY_COUNT][J6_CHORD_NOTES]; /* voiced chord notes cached at key-down */
+    uint8_t knote_n[J6_KEY_COUNT];
+    uint8_t prev_chord[J6_CHORD_NOTES];           /* last voiced chord for smooth voice-leading */
+    uint8_t prev_chord_n;
     uint8_t mvel[128];               /* MIDI-in velocity per note (direct notes, MI-3) */
+    uint8_t mchord_key;              /* last incoming MIDI note triggering a chord, J6_NO_NOTE */
 
     /* sounding */
     j6e_direct_t dir[J6E_DIRECT_MAX];
@@ -181,6 +197,7 @@ static const j6_param_info_t j6e_params[J6_P_COUNT] = {
     {0, 1, 0, 1, "StyL"},
     {1, (int16_t)J6_STYLES, 1, 1, "StyLE"},
     {1, (int16_t)J6_VARS, 1, 1, "vAr"},
+    {25, 150, 100, 0, "Gate"},
     {1, 16, 1, 0, "CH"},
     {J6_SYNC_AUTO, J6_SYNC_USB, J6_SYNC_AUTO, 0, "SYnC"},
     {0, 1, 0, 0, "thrv"},
@@ -192,13 +209,35 @@ static const j6_param_info_t j6e_params[J6_P_COUNT] = {
     {0, 127, 0, 0, "USb.d"},
     {0, 1, 0, 0, "A.LnK"},
     {0, 4, 0, 0, "Cnt.I"},
-    {0, (int16_t)J6_CHORD_SETS - 1, 0, 0, "Chrd"},
+    {0, (int16_t)J6_TOTAL_CHORD_SETS - 1, 0, 0, "Chrd"},
     {J6_KEYTR_MIN, J6_KEYTR_MAX, 0, 0, "KEY"},
     {0, 1, 0, 0, "HoLd.E"},
     {0, 1, 1, 0, "cHd.L"},
+    {0, (int16_t)J6_VOICE_COUNT - 1, 0, 0, "Voic"},
+    {0, 3, 0, 0, "Inv"},
+    {0, 1, 1, 0, "CoMP"},
+    {0, 1, 0, 0, "Ch.tx"},
+    {0, 1, 0, 0, "Mi.Ch"},
+    {0, 1, 0, 0, "Mi.CC"},
     {J6_OCT_MIN, J6_OCT_MAX, 0, 0, "Oct"},
     {0, 1, 0, 0, "HOLd"},
     {0, 1, 0, 0, "CHrd"},
+    {0, 127, 100, 0, "Saw"},
+    {0, 127, 60, 0, "Pul"},
+    {0, 127, 64, 0, "PW"},
+    {0, 127, 30, 0, "Sub"},
+    {0, 127, 0, 0, "Nze"},
+    {0, 127, 80, 0, "Dec"},
+    {0, 127, 100, 0, "Sus"},
+    {0, 127, 72, 0, "Env"},
+    {0, 127, 40, 0, "KTr"},
+    {0, 127, 20, 0, "Det"},
+    {0, 3, 0, 0, "HPF"},
+    {0, 3, 2, 0, "Chr"},
+    {0, 127, 48, 0, "L.Rt"},
+    {0, 127, 0, 0, "L.PW"},
+    {0, 127, 0, 0, "L.CF"},
+    {0, 127, 0, 0, "L.Pt"},
 };
 
 const j6_param_info_t *j6_param_info(uint32_t id)
@@ -222,6 +261,181 @@ static void j6e_zero(void *dst, size_t n)
 static const j6_pattern_t *j6e_pat(void)
 {
     return j6_seq_pat(&j6e_seq, j6_seq_cur(&j6e_seq));
+}
+
+/* ---- custom user chord sets (100..107) ------------------------------------------------------------ */
+
+static void j6e_uchords_defaults(void)
+{
+    /* Musical C-major diatonic starter triads/7ths across C..B (notes around C3..B4) */
+    static const uint8_t base[J6_CHORDS][J6_CHORD_NOTES] = {
+        {48, 52, 55, 59}, /* C: Cmaj7 */
+        {49, 52, 55, 58}, /* C#: C#dim7 */
+        {50, 53, 57, 60}, /* D: Dm7 */
+        {51, 55, 58, 62}, /* D#: Ebmaj7 */
+        {52, 55, 59, 62}, /* E: Em7 */
+        {53, 57, 60, 64}, /* F: Fmaj7 */
+        {54, 57, 60, 64}, /* F#: F#m7b5 */
+        {55, 59, 62, 65}, /* G: G7 */
+        {56, 60, 63, 67}, /* G#: Abmaj7 */
+        {57, 60, 64, 67}, /* A: Am7 */
+        {58, 62, 65, 69}, /* A#: Bbmaj7 */
+        {59, 62, 65, 69}, /* B: Bm7b5 */
+    };
+    uint32_t u, k, i;
+    for (u = 0; u < J6_USER_CHORD_SETS; u++)
+        for (k = 0; k < J6_CHORDS; k++)
+            for (i = 0; i < J6_CHORD_NOTES; i++) j6e_s.uchords[u][k][i] = base[k][i];
+}
+
+static void j6e_uchords_encode(uint8_t out[J6_UCHORD_BYTES])
+{
+    uint32_t u, k, i, pos = 0;
+    out[pos++] = J6_UCHORD_FORMAT;
+    for (u = 0; u < J6_USER_CHORD_SETS; u++)
+        for (k = 0; k < J6_CHORDS; k++)
+            for (i = 0; i < J6_CHORD_NOTES; i++) out[pos++] = j6e_s.uchords[u][k][i];
+}
+
+static int32_t j6e_uchords_decode(const uint8_t in[J6_UCHORD_BYTES])
+{
+    uint32_t u, k, i, pos = 0;
+    if (in[pos++] != J6_UCHORD_FORMAT) return -1;
+    for (u = 0; u < J6_USER_CHORD_SETS; u++)
+        for (k = 0; k < J6_CHORDS; k++)
+            for (i = 0; i < J6_CHORD_NOTES; i++) {
+                uint8_t v = in[pos++];
+                j6e_s.uchords[u][k][i] = v <= 127u ? v : (uint8_t)J6_NO_NOTE;
+            }
+    return 0;
+}
+
+uint32_t j6_engine_chord_raw(uint32_t set, uint32_t idx, uint8_t out[J6_CHORD_NOTES])
+{
+    uint8_t tmp[J6_CHORD_NOTES];
+    uint8_t *o = out ? out : tmp;
+    uint32_t i, n = 0;
+    if (set < J6_CHORD_SETS) return j6_chord_raw(set, idx, out);
+    for (i = 0; i < J6_CHORD_NOTES; i++) o[i] = J6_NO_NOTE;
+    if (set >= J6_TOTAL_CHORD_SETS || idx >= J6_CHORDS) return 0;
+    for (i = 0; i < J6_CHORD_NOTES; i++) {
+        uint8_t v = j6e_s.uchords[set - J6_CHORD_SETS][idx][i];
+        uint32_t p = 0, k;
+        if (v > 127u) continue;
+        while (p < n && o[p] < v) p++;
+        if (p < n && o[p] == v) continue;
+        for (k = n; k > p; k--) o[k] = o[k - 1u];
+        o[p] = v;
+        n++;
+    }
+    return n;
+}
+
+uint32_t j6_engine_chord_notes(uint32_t set, int32_t key, int32_t oct, int32_t key_tr,
+                               uint8_t out[J6_CHORD_NOTES], uint8_t *tag)
+{
+    uint8_t raw[J6_CHORD_NOTES], tmp[J6_CHORD_NOTES];
+    uint8_t *o = out ? out : tmp;
+    uint32_t idx, i, n = 0, cnt;
+    int32_t shift, off;
+    if (set < J6_CHORD_SETS) return j6_chord_notes(set, key, oct, key_tr, out, tag);
+    idx = j6_key_chord_idx(key);
+    shift = oct + j6_key_floor12(key);
+    off = shift * 12 + key_tr;
+    if (tag) *tag = j6_chord_tag(idx, j6_clamp(shift, -8, 7));
+    cnt = j6_engine_chord_raw(set, idx, raw);
+    for (i = 0; i < J6_CHORD_NOTES; i++) o[i] = J6_NO_NOTE;
+    for (i = 0; i < cnt; i++) {
+        int32_t v = (int32_t)raw[i] + off;
+        if (v < 0 || v > 127) continue;
+        o[n++] = (uint8_t)v;
+    }
+    return n;
+}
+
+void j6_engine_chord_label(uint32_t set, uint32_t idx, char out[12])
+{
+    static const char *const nm[12] = {"C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B"};
+    uint8_t raw[J6_CHORD_NOTES];
+    uint32_t n, i, mask = 0;
+    const char *src, *qual = "";
+    char *d = out;
+    if (!out) return;
+    out[0] = '\0';
+    if (set < J6_CHORD_SETS) {
+        src = j6_chord_name(set, idx);
+        for (i = 0; i < 11u && src[i]; i++) out[i] = src[i];
+        out[i] = '\0';
+        return;
+    }
+    n = j6_engine_chord_raw(set, idx, raw);
+    if (!n) {
+        out[0] = '-';
+        out[1] = '\0';
+        return;
+    }
+    for (i = 1; i < n; i++) mask |= 1u << ((raw[i] - raw[0]) % 12u);
+    if ((mask & ((1u << 4) | (1u << 7) | (1u << 11))) == ((1u << 4) | (1u << 7) | (1u << 11))) qual = "maj7";
+    else if ((mask & ((1u << 4) | (1u << 7) | (1u << 10))) == ((1u << 4) | (1u << 7) | (1u << 10))) qual = "7";
+    else if ((mask & ((1u << 3) | (1u << 7) | (1u << 10))) == ((1u << 3) | (1u << 7) | (1u << 10))) qual = "m7";
+    else if ((mask & ((1u << 3) | (1u << 6) | (1u << 9))) == ((1u << 3) | (1u << 6) | (1u << 9))) qual = "dim7";
+    else if ((mask & ((1u << 3) | (1u << 6) | (1u << 10))) == ((1u << 3) | (1u << 6) | (1u << 10))) qual = "m7b5";
+    else if ((mask & ((1u << 4) | (1u << 7))) == ((1u << 4) | (1u << 7))) qual = "";
+    else if ((mask & ((1u << 3) | (1u << 7))) == ((1u << 3) | (1u << 7))) qual = "m";
+    else if ((mask & ((1u << 3) | (1u << 6))) == ((1u << 3) | (1u << 6))) qual = "dim";
+    else if ((mask & ((1u << 5) | (1u << 7))) == ((1u << 5) | (1u << 7))) qual = "sus4";
+    else if ((mask & ((1u << 2) | (1u << 7))) == ((1u << 2) | (1u << 7))) qual = "sus2";
+    else if (n == 2u && (mask & (1u << 7))) qual = "5";
+    else if (n > 1u) qual = "usr";
+    src = nm[raw[0] % 12u];
+    while (*src && (size_t)(d - out) < 11u) *d++ = *src++;
+    while (*qual && (size_t)(d - out) < 11u) *d++ = *qual++;
+    *d = '\0';
+}
+
+int32_t j6_engine_user_chord_set(uint32_t uset, uint32_t idx, const uint8_t *notes, uint32_t n)
+{
+    uint8_t sorted[J6_CHORD_NOTES];
+    uint32_t i, k, cnt = 0;
+    if (uset >= J6_USER_CHORD_SETS || idx >= J6_CHORDS || !notes || n == 0u) return -1;
+    for (i = 0; i < J6_CHORD_NOTES; i++) sorted[i] = J6_NO_NOTE;
+    for (i = 0; i < n && cnt < J6_CHORD_NOTES; i++) {
+        uint8_t v = notes[i];
+        uint32_t p = 0;
+        if (v > 127u) continue;
+        while (p < cnt && sorted[p] < v) p++;
+        if (p < cnt && sorted[p] == v) continue;
+        for (k = cnt; k > p; k--) sorted[k] = sorted[k - 1u];
+        sorted[p] = v;
+        cnt++;
+    }
+    if (cnt == 0u) return -1;
+    for (i = 0; i < J6_CHORD_NOTES; i++) j6e_s.uchords[uset][idx][i] = sorted[i];
+    j6e_s.uc_dirty = 1;
+    j6e_s.uc_changed = j6e_s.frames;
+    return 0;
+}
+
+uint32_t j6_engine_capture_chord(uint32_t uset, uint32_t idx)
+{
+    uint8_t ids[J6_HELD_MAX], notes[J6_CHORD_NOTES];
+    uint32_t n = 0, i;
+    if (uset >= J6_USER_CHORD_SETS || idx >= J6_CHORDS) return 0;
+    if (j6e_s.chord) {
+        uint32_t ci = j6e_s.last_chord != J6_NO_CHORD ? j6_chord_tag_idx(j6e_s.last_chord) : idx;
+        n = j6_engine_chord_raw(j6e_s.g.chord_set, ci, notes);
+    } else {
+        uint32_t k = j6_held_get(&j6e_hkeys, ids);
+        for (i = 0; i < k && n < J6_CHORD_NOTES; i++)
+            if (ids[i] <= 127u) notes[n++] = ids[i];
+        if (n == 0u) {
+            uint32_t m = j6_held_get(&j6e_hmidi, ids);
+            for (i = 0; i < m && n < J6_CHORD_NOTES; i++)
+                if (ids[i] <= 127u) notes[n++] = ids[i];
+        }
+    }
+    if (n == 0u) return 0;
+    return j6_engine_user_chord_set(uset, idx, notes, n) == 0 ? n : 0u;
 }
 
 static uint32_t j6e_playing(void)
@@ -274,11 +488,14 @@ uint32_t j6_engine_midi_out(uint8_t *st, uint8_t *d1, uint8_t *d2)
     return 1;
 }
 
+/* MIDI CC mapping for the 8 J-6 knobs when J6_MIDI_OPT_MIDI_CC is enabled */
+static const uint8_t j6e_knob_cc[J6_KNOBS] = {74, 71, 72, 73, 94, 12, 91, 13};
+
 /* MI-2 / design 8.3: which producers are heard on MIDI out */
 static uint32_t j6e_src_out(uint32_t src)
 {
     if (src == J6_SRC_MIDI) return 0;
-    if (src == J6_SRC_CHORD) return J6_CFG_CHORD_MIDI_OUT ? 1u : 0u;
+    if (src == J6_SRC_CHORD) return (J6_CFG_CHORD_MIDI_OUT || (j6e_s.midi_opts & J6_MIDI_OPT_CHORD_TX)) ? 1u : 0u;
     return src < J6_SRC_COUNT;
 }
 
@@ -354,6 +571,7 @@ static void j6e_note_off(const j6_event_t *e, uint32_t tick)
 static void j6e_route(j6_evq_t *q, uint32_t tick);
 static void j6e_load_pattern(void);
 static void j6e_live_update(void);
+static void j6e_select(uint32_t idx);
 
 static void j6e_fire(const j6_event_t *e, uint32_t tick)
 {
@@ -384,6 +602,22 @@ static void j6e_seq_held(uint32_t tick)
     j6e_route(&j6e_s.q2, tick);
 }
 
+static void j6e_chain_arm(void)
+{
+    uint32_t nxt;
+    if (!j6e_s.chain_on || j6e_s.chain_len < 2u) {
+        j6_seq_set_next_loop(&j6e_seq, J6_NONE);
+        return;
+    }
+    if (j6e_s.chain_pos >= j6e_s.chain_len) j6e_s.chain_pos = 0;
+    if (j6e_s.chain_rep + 1u >= j6e_s.chain[j6e_s.chain_pos].reps) {
+        nxt = (j6e_s.chain_pos + 1u) % j6e_s.chain_len;
+        j6_seq_set_next_loop(&j6e_seq, j6e_s.chain[nxt].pat);
+    } else {
+        j6_seq_set_next_loop(&j6e_seq, J6_NONE);
+    }
+}
+
 static void j6e_route(j6_evq_t *q, uint32_t tick)
 {
     uint32_t i;
@@ -412,14 +646,34 @@ static void j6e_route(j6_evq_t *q, uint32_t tick)
                 j6e_s.g_changed = j6e_s.frames;
             }
             if (j6e_s.g.txpc && !j6e_s.booting) j6e_mo(0xC0u | ((uint32_t)(j6e_s.g.pcch - 1u) & 0x0Fu), e->arg, 0);
+            if (j6e_s.chain_on && j6e_s.chain_len >= 2u && j6_seq_state(&j6e_seq) == J6_SEQ_PLAYING) {
+                uint32_t nxt = (j6e_s.chain_pos + 1u) % j6e_s.chain_len;
+                if (e->arg == j6e_s.chain[nxt].pat) {
+                    j6e_s.chain_pos = (uint8_t)nxt;
+                    j6e_s.chain_rep = 0;
+                    j6e_chain_arm();
+                }
+            }
             j6e_load_pattern();
+            break;
+        case J6_EV_LOOP:
+            j6e_tap(e, tick, J6_NO_NOTE);
+            if (j6e_s.chain_on && j6e_s.chain_len >= 2u) {
+                j6e_s.chain_rep++;
+                j6e_chain_arm();
+            }
             break;
         case J6_EV_START:
             j6e_tap(e, tick, J6_NO_NOTE);
+            if (j6e_s.chain_on && j6e_s.chain_len >= 2u) {
+                j6e_s.chain_rep = 0;
+                j6e_chain_arm();
+            }
             j6e_mo(0xFAu, 0, 0);
             break;
         case J6_EV_STOP:
             j6e_tap(e, tick, J6_NO_NOTE);
+            j6_seq_set_next_loop(&j6e_seq, J6_NONE);
             j6e_mo(0xFCu, 0, 0);
             j6_evq_clear(&j6e_s.q2);
             j6_phrase_stop(&j6e_pseq, &j6e_s.q2);
@@ -525,13 +779,12 @@ static uint32_t j6e_live_notes(uint8_t *notes, uint8_t *srcs, uint8_t *vels)
     k = j6_held_get(&j6e_hkeys, ids);
     for (i = 0; i < k; i++) {
         if (j6e_s.chord) {
-            uint8_t cn[J6_CHORD_NOTES];
             int32_t key = (int32_t)ids[i] - (int32_t)J6E_CHORD_ID;
             uint32_t ki = (uint32_t)(key - J6_KEY_MIN), c;
             if (ki >= J6_KEY_COUNT) continue;
-            c = j6_chord_notes(j6e_s.kset[ki], key, j6e_s.koct[ki], j6e_s.ktr[ki], cn, NULL);
+            c = j6e_s.knote_n[ki];
             for (j = 0; j < c && n < J6_HELD_MAX; j++) {
-                notes[n] = cn[j];
+                notes[n] = j6e_s.knotes[ki][j];
                 srcs[n] = J6_SRC_CHORD;
                 vels[n] = j6e_s.g.velo;
                 n++;
@@ -545,6 +798,22 @@ static uint32_t j6e_live_notes(uint8_t *notes, uint8_t *srcs, uint8_t *vels)
     }
     m = j6_held_get(&j6e_hmidi, ids);
     for (i = 0; i < m; i++) {
+        if (j6e_s.chord && (j6e_s.midi_opts & J6_MIDI_OPT_MIDI_CHORD)) {
+            uint8_t cn[J6_CHORD_NOTES];
+            int32_t key = (int32_t)ids[i] - J6_KEY_BASE_NOTE;
+            uint32_t c = j6_chord_notes(j6e_s.g.chord_set, key, 0, j6e_s.g.key, cn, NULL), ci;
+            uint8_t v = j6e_s.mvel[ids[i]] ? j6e_s.mvel[ids[i]] : j6e_s.g.velo;
+            for (ci = 0; ci < c && n < J6_HELD_MAX; ci++) {
+                for (j = 0; j < n; j++)
+                    if (notes[j] == cn[ci]) break;
+                if (j < n) continue;
+                notes[n] = cn[ci];
+                srcs[n] = J6_SRC_CHORD;
+                vels[n] = v;
+                n++;
+            }
+            continue;
+        }
         for (j = 0; j < n; j++)
             if (notes[j] == ids[i]) break;
         if (j < n || ids[i] > 127u) continue;
@@ -663,7 +932,18 @@ static void j6e_key(int32_t key, uint32_t down)
     j6e_s.kset[ki] = j6e_s.g.chord_set;
     if (j6e_s.chord) {
         uint8_t cn[J6_CHORD_NOTES], tag = J6_NO_CHORD;
-        uint32_t c = j6_chord_notes(j6e_s.g.chord_set, key, j6e_s.oct, j6e_s.g.key, cn, &tag);
+        uint32_t c = j6_engine_chord_notes(j6e_s.g.chord_set, key, j6e_s.oct, j6e_s.g.key, cn, &tag);
+        uint32_t vi, vm = (j6e_s.g.opts & J6_OPT_VOICING_MASK) >> J6_OPT_VOICING_SHIFT;
+        uint32_t inv = (j6e_s.g.opts & J6_OPT_INV_MASK) >> J6_OPT_INV_SHIFT;
+        if (c && (vm != J6_VOICE_RAW || inv != 0u)) {
+            c = j6_chord_voice(cn, c, vm, inv, j6e_s.prev_chord, j6e_s.prev_chord_n);
+        }
+        j6e_s.knote_n[ki] = (uint8_t)c;
+        for (vi = 0; vi < J6_CHORD_NOTES; vi++) {
+            j6e_s.knotes[ki][vi] = vi < c ? cn[vi] : (uint8_t)J6_NO_NOTE;
+            if (c) j6e_s.prev_chord[vi] = vi < c ? cn[vi] : (uint8_t)J6_NO_NOTE;
+        }
+        if (c) j6e_s.prev_chord_n = (uint8_t)c;
         j6e_s.kid[ki] = (uint8_t)(key + (int32_t)J6E_CHORD_ID);
         j6e_s.last_chord = tag;
         if (c) j6e_s.last_note = cn[0];
@@ -724,6 +1004,7 @@ static void j6e_silence(uint32_t forget)
         j6_held_latch(&j6e_hkeys, 0);
         j6_held_latch(&j6e_hmidi, 0);
         for (i = 0; i < J6_KEY_COUNT; i++) j6e_s.kid[i] = J6E_ID_NONE;
+        j6e_s.prev_chord_n = 0;
     }
     j6_synth_kill(&j6e_synth);               /* D2: 6 ms fade, then cut (no click) */
     j6e_zero(j6e_s.scount, sizeof j6e_s.scount);
@@ -742,6 +1023,12 @@ static void j6e_mark_global(void)
 
 static void j6e_play(uint32_t from)
 {
+    if (j6e_s.chain_on && j6e_s.chain_len >= 2u) {
+        j6e_s.chain_pos = 0;
+        j6e_s.chain_rep = 0;
+        if (j6_seq_cur(&j6e_seq) != j6e_s.chain[0].pat) j6e_select(j6e_s.chain[0].pat);
+        j6e_chain_arm();
+    }
     j6_evq_clear(&j6e_s.q);
     j6_seq_play(&j6e_seq, from, &j6e_s.q);
     j6e_route(&j6e_s.q, j6e_s.tick);
@@ -767,6 +1054,14 @@ static void j6e_set_step_phrase(j6_pattern_t *p, uint32_t ph)
     j6_step_set_phrase(p, j6e_s.sel, ph);
 }
 
+static void j6e_undo_save(void)
+{
+    uint32_t cur = j6_seq_cur(&j6e_seq);
+    j6e_s.undo_pat = *j6_seq_pat(&j6e_seq, cur);
+    j6e_s.undo_idx = (uint8_t)cur;
+    j6e_s.undo_valid = 1u;
+}
+
 static void j6e_cmd(uint32_t cmd, int32_t arg)
 {
     uint32_t st = j6_seq_state(&j6e_seq), was, cur = j6_seq_cur(&j6e_seq);
@@ -786,6 +1081,7 @@ static void j6e_cmd(uint32_t cmd, int32_t arg)
         else j6e_stop();
         break;
     case J6_CMD_REC:
+        if (!j6_seq_recording(&j6e_seq)) j6e_undo_save();
         j6_evq_clear(&j6e_s.q);
         j6_seq_rec(&j6e_seq, &j6e_s.q);
         j6e_route(&j6e_s.q, j6e_s.tick);
@@ -839,27 +1135,53 @@ static void j6e_cmd(uint32_t cmd, int32_t arg)
         }
         break;
     case J6_CMD_STEP_CLEAR:                  /* SQ-16 */
-        if (j6e_step_edit()) j6_step_clear(&j6_seq_edit(&j6e_seq, cur)->step[j6e_s.sel]);
+        if (j6e_step_edit()) {
+            j6e_undo_save();
+            j6_step_clear(&j6_seq_edit(&j6e_seq, cur)->step[j6e_s.sel]);
+        }
         break;
     case J6_CMD_STEP_COPY:
         if (j6e_step_edit()) j6_seq_step_copy(&j6e_seq, j6e_s.sel);
         break;
     case J6_CMD_STEP_PASTE:
-        if (j6e_step_edit()) (void)j6_seq_step_paste(&j6e_seq, j6e_s.sel);
+        if (j6e_step_edit()) {
+            j6e_undo_save();
+            (void)j6_seq_step_paste(&j6e_seq, j6e_s.sel);
+        }
         break;
     case J6_CMD_STEP_INSERT:
-        if (j6e_step_edit()) j6_pattern_insert(j6_seq_edit(&j6e_seq, cur), j6e_s.sel);
+        if (j6e_step_edit()) {
+            j6e_undo_save();
+            j6_pattern_insert(j6_seq_edit(&j6e_seq, cur), j6e_s.sel);
+        }
+        break;
+    case J6_CMD_STEP_DELETE:
+        if (j6e_step_edit()) {
+            j6e_undo_save();
+            j6_pattern_delete_step(j6_seq_edit(&j6e_seq, cur), j6e_s.sel);
+        }
         break;
     case J6_CMD_PATTERN_DUPL:
+        j6e_undo_save();
         j6_pattern_dupl(j6_seq_edit(&j6e_seq, cur));
         break;
     case J6_CMD_PATTERN_CLEAR:               /* SQ-44 */
+        j6e_undo_save();
         j6_pattern_clear(j6_seq_edit(&j6e_seq, cur));
         j6e_load_pattern();
         break;
     case J6_CMD_PATTERN_INIT:                /* SQ-46: the sound too */
+        j6e_undo_save();
         j6_pattern_init(j6_seq_edit(&j6e_seq, cur));
         j6e_load_pattern();
+        break;
+    case J6_CMD_UNDO:
+        if (j6e_s.undo_valid && j6e_s.undo_idx == cur) {
+            j6_pattern_t prev = *j6_seq_pat(&j6e_seq, cur);
+            *j6_seq_edit(&j6e_seq, cur) = j6e_s.undo_pat;
+            j6e_s.undo_pat = prev;           /* second UNDO acts as REDO */
+            j6e_load_pattern();
+        }
         break;
     case J6_CMD_PATTERN_COPY:                /* SQ-45: saved by j6_engine_poll() */
         if (arg >= 0 && arg < (int32_t)J6_PATTERNS) {
@@ -921,6 +1243,14 @@ static void j6e_set(uint32_t param, int32_t v)
         uint32_t k = param - J6_P_KNOB0;
         if (rp->knob[k] != (uint8_t)v) j6_seq_edit(&j6e_seq, cur)->knob[k] = (uint8_t)v;
         j6_synth_set(&j6e_synth, k, v);
+        if (j6e_s.midi_opts & J6_MIDI_OPT_MIDI_CC) {
+            uint32_t ch = (uint32_t)(j6e_s.g.ch - 1u) & 0x0Fu;
+            j6e_mo(0xB0u | ch, j6e_knob_cc[k], (uint32_t)v);
+        }
+        return;
+    }
+    if (param >= J6_P_SAW && param <= J6_P_LFO_PITCH) {
+        j6_synth_set(&j6e_synth, J6_SP_SAW + (param - J6_P_SAW), v);
         return;
     }
     switch (param) {
@@ -973,6 +1303,11 @@ static void j6e_set(uint32_t param, int32_t v)
     case J6_P_STYLE:
     case J6_P_VAR:
         j6e_set_phrase_ctl(param, v);
+        break;
+    case J6_P_PHR_GATE:
+        j6e_s.phr_gate = (uint8_t)v;
+        j6_phrase_set_gate(&j6e_plive, (uint32_t)v);
+        j6_phrase_set_gate(&j6e_pseq, (uint32_t)v);
         break;
     case J6_P_CH:                            /* sounding notes end on the channel they began on */
         if ((uint8_t)v != j6e_s.g.ch) j6e_out_all_off();
@@ -1030,6 +1365,7 @@ static void j6e_set(uint32_t param, int32_t v)
         break;
     case J6_P_CHORD_SET:
         j6e_s.g.chord_set = (uint8_t)v;
+        j6e_s.prev_chord_n = 0;
         j6e_mark_global();
         break;
     case J6_P_KEY:
@@ -1044,6 +1380,36 @@ static void j6e_set(uint32_t param, int32_t v)
         j6e_s.g.opts = (uint8_t)(v ? (j6e_s.g.opts & ~J6_OPT_CHORD_RETRIG) : (j6e_s.g.opts | J6_OPT_CHORD_RETRIG));
         j6e_mark_global();
         break;
+    case J6_P_VOICING:
+        j6e_s.g.opts = (uint8_t)((j6e_s.g.opts & ~J6_OPT_VOICING_MASK) |
+                                 (((uint32_t)v << J6_OPT_VOICING_SHIFT) & J6_OPT_VOICING_MASK));
+        j6e_s.prev_chord_n = 0;
+        j6e_mark_global();
+        break;
+    case J6_P_INVERSION:
+        j6e_s.g.opts = (uint8_t)((j6e_s.g.opts & ~J6_OPT_INV_MASK) |
+                                 (((uint32_t)v << J6_OPT_INV_SHIFT) & J6_OPT_INV_MASK));
+        j6e_mark_global();
+        break;
+    case J6_P_COMPASS:
+        j6e_s.g.opts = (uint8_t)(v ? (j6e_s.g.opts & ~J6_OPT_COMPASS_OFF) : (j6e_s.g.opts | J6_OPT_COMPASS_OFF));
+        j6e_mark_global();
+        break;
+    case J6_P_CHORD_TX:
+        j6e_s.midi_opts = (uint8_t)(v ? (j6e_s.midi_opts | J6_MIDI_OPT_CHORD_TX) : (j6e_s.midi_opts & ~J6_MIDI_OPT_CHORD_TX));
+        j6e_mark_global();
+        break;
+    case J6_P_MIDI_CHORD:
+        j6e_s.midi_opts = (uint8_t)(v ? (j6e_s.midi_opts | J6_MIDI_OPT_MIDI_CHORD) : (j6e_s.midi_opts & ~J6_MIDI_OPT_MIDI_CHORD));
+        j6_held_mono(&j6e_hmidi, (j6e_s.chord && (j6e_s.midi_opts & J6_MIDI_OPT_MIDI_CHORD)) ? 1u : 0u);
+        j6_held_latch(&j6e_hmidi, j6e_s.hold);
+        j6e_live_update();
+        j6e_mark_global();
+        break;
+    case J6_P_MIDI_CC:
+        j6e_s.midi_opts = (uint8_t)(v ? (j6e_s.midi_opts | J6_MIDI_OPT_MIDI_CC) : (j6e_s.midi_opts & ~J6_MIDI_OPT_MIDI_CC));
+        j6e_mark_global();
+        break;
     case J6_P_OCT:
         j6e_s.oct = (int8_t)v;
         break;
@@ -1056,6 +1422,10 @@ static void j6e_set(uint32_t param, int32_t v)
             j6e_s.chord = (uint8_t)v;
             j6_held_mono(&j6e_hkeys, (uint32_t)v);
             j6_held_latch(&j6e_hkeys, j6e_s.hold);
+            if (j6e_s.midi_opts & J6_MIDI_OPT_MIDI_CHORD) {
+                j6_held_mono(&j6e_hmidi, (uint32_t)v);
+                j6_held_latch(&j6e_hmidi, j6e_s.hold);
+            }
             for (i = 0; i < J6_KEY_COUNT; i++) j6e_s.kid[i] = J6E_ID_NONE;
             j6e_rec_held();
             j6e_live_update();
@@ -1073,6 +1443,8 @@ int32_t j6_engine_get(uint32_t param)
         uint32_t k = param - J6_P_KNOB0;
         return p->knob[k] != J6_KNOB_UNSET ? (int32_t)p->knob[k] : j6_synth_get(&j6e_synth, k);
     }
+    if (param >= J6_P_SAW && param <= J6_P_LFO_PITCH)
+        return j6_synth_get(&j6e_synth, J6_SP_SAW + (param - J6_P_SAW));
     switch (param) {
     case J6_P_TEMPO10: return p->tempo10;
     case J6_P_LAST: return p->last;
@@ -1093,6 +1465,7 @@ int32_t j6_engine_get(uint32_t param)
         if (j6e_step_edit() && j6_phr_on(p->step[j6e_s.sel].phrase)) ph = p->step[j6e_s.sel].phrase;
         return (int32_t)(param == J6_P_STYLE ? j6_phr_style(ph) : j6_phr_var(ph));
     }
+    case J6_P_PHR_GATE: return j6e_s.phr_gate ? j6e_s.phr_gate : 100;
     case J6_P_CH: return j6e_s.g.ch;
     case J6_P_SYNC: return j6e_s.g.sync;
     case J6_P_THRU: return j6e_s.g.thru;
@@ -1108,6 +1481,12 @@ int32_t j6_engine_get(uint32_t param)
     case J6_P_KEY: return j6e_s.g.key;
     case J6_P_HOLDE: return (j6e_s.g.opts & J6_OPT_HOLD_KEEP) ? 1 : 0;
     case J6_P_CHDL: return (j6e_s.g.opts & J6_OPT_CHORD_RETRIG) ? 0 : 1;
+    case J6_P_VOICING: return (int32_t)((j6e_s.g.opts & J6_OPT_VOICING_MASK) >> J6_OPT_VOICING_SHIFT);
+    case J6_P_INVERSION: return (int32_t)((j6e_s.g.opts & J6_OPT_INV_MASK) >> J6_OPT_INV_SHIFT);
+    case J6_P_COMPASS: return (j6e_s.g.opts & J6_OPT_COMPASS_OFF) ? 0 : 1;
+    case J6_P_CHORD_TX: return (j6e_s.midi_opts & J6_MIDI_OPT_CHORD_TX) ? 1 : 0;
+    case J6_P_MIDI_CHORD: return (j6e_s.midi_opts & J6_MIDI_OPT_MIDI_CHORD) ? 1 : 0;
+    case J6_P_MIDI_CC: return (j6e_s.midi_opts & J6_MIDI_OPT_MIDI_CC) ? 1 : 0;
     case J6_P_OCT: return j6e_s.oct;
     case J6_P_HOLD: return j6e_s.hold;
     case J6_P_CHORD: return j6e_s.chord;
@@ -1134,7 +1513,19 @@ static void j6e_midi_note(uint32_t note, uint32_t vel)
     if (vel) {
         j6e_s.mvel[note] = (uint8_t)vel;
         j6e_s.last_note = (uint8_t)note;
-        if (j6_seq_recording(&j6e_seq)) {                           /* D7: recording before step edit */
+        if (j6e_s.chord && (j6e_s.midi_opts & J6_MIDI_OPT_MIDI_CHORD)) {
+            uint8_t cn[J6_CHORD_NOTES], tag = J6_NO_CHORD;
+            uint32_t c = j6_chord_notes(j6e_s.g.chord_set, (int32_t)note - J6_KEY_BASE_NOTE, 0, j6e_s.g.key, cn, &tag);
+            j6e_s.last_chord = tag;
+            if (c) j6e_s.last_note = cn[0];
+            if (c && j6_seq_recording(&j6e_seq)) {
+                j6_seq_rec_input(&j6e_seq, cn, c, tag, j6e_rec_phrase());
+            } else if (c && j6e_step_edit()) {
+                j6_pattern_t *p = j6e_edit_begin(&was);
+                uint32_t r = j6_step_key_chord(p, j6e_s.sel, cn, c, tag);
+                j6e_edit_end(was, r != J6_EDIT_NONE && r != J6_EDIT_FULL);
+            }
+        } else if (j6_seq_recording(&j6e_seq)) {                    /* D7: recording before step edit */
             uint8_t n8 = (uint8_t)note;
             j6_seq_rec_input(&j6e_seq, &n8, 1, J6_NO_CHORD, j6e_rec_phrase());
         } else if (j6e_step_edit()) {
@@ -1205,6 +1596,17 @@ static void j6e_midi(uint32_t port, uint32_t st, uint32_t d1, uint32_t d2)
             j6_held_clear(&j6e_hmidi);
             j6e_rec_held();
             j6e_live_update();
+        } else if (j6e_s.midi_opts & J6_MIDI_OPT_MIDI_CC) {
+            uint32_t k;
+            for (k = 0; k < J6_KNOBS; k++) {
+                if (d1 == j6e_knob_cc[k]) {
+                    uint32_t cur = j6_seq_cur(&j6e_seq);
+                    if (j6_seq_pat(&j6e_seq, cur)->knob[k] != (uint8_t)d2)
+                        j6_seq_edit(&j6e_seq, cur)->knob[k] = (uint8_t)d2;
+                    j6_synth_set(&j6e_synth, k, (int32_t)d2);   /* apply without MIDI CC echo */
+                    break;
+                }
+            }
         }
     }
 }
@@ -1378,7 +1780,7 @@ static void j6e_global_defaults(j6_global_t *g)
     g->tune10 = J6_TUNE10_DEF;
 }
 
-static void j6e_global_encode(const j6_global_t *g, uint8_t *b)
+static void j6e_global_encode(const j6_global_t *g, uint8_t midi_opts, uint8_t *b)
 {
     j6e_zero(b, J6_GLOBAL_BYTES);
     b[0] = J6_GLOBAL_FORMAT;
@@ -1398,9 +1800,10 @@ static void j6e_global_encode(const j6_global_t *g, uint8_t *b)
     b[14] = (uint8_t)g->key;
     b[15] = g->pattern;
     b[16] = g->opts;
+    b[17] = midi_opts;
 }
 
-static int32_t j6e_global_decode(j6_global_t *g, const uint8_t *b)
+static int32_t j6e_global_decode(j6_global_t *g, uint8_t *midi_opts, const uint8_t *b)
 {
     j6e_global_defaults(g);
     if (b[0] != J6_GLOBAL_FORMAT) return -1;
@@ -1419,7 +1822,9 @@ static int32_t j6e_global_decode(j6_global_t *g, const uint8_t *b)
     g->chord_set = (uint8_t)j6e_pclamp(J6_P_CHORD_SET, b[13]);
     g->key = (int8_t)j6e_pclamp(J6_P_KEY, (int8_t)b[14]);
     g->pattern = (uint8_t)(b[15] < J6_PATTERNS ? b[15] : 0u);
-    g->opts = (uint8_t)(b[16] & (J6_OPT_HOLD_KEEP | J6_OPT_CHORD_RETRIG));   /* older data: 0 = defaults */
+    g->opts = (uint8_t)(b[16] & (J6_OPT_HOLD_KEEP | J6_OPT_CHORD_RETRIG |
+                                  J6_OPT_VOICING_MASK | J6_OPT_INV_MASK | J6_OPT_COMPASS_OFF));
+    *midi_opts = (uint8_t)(b[17] & (J6_MIDI_OPT_CHORD_TX | J6_MIDI_OPT_MIDI_CHORD | J6_MIDI_OPT_MIDI_CC));
     return 0;
 }
 
@@ -1441,14 +1846,23 @@ static int32_t j6e_save_pattern(uint32_t idx)
 static int32_t j6e_save_globals(void)
 {
     uint8_t buf[J6_GLOBAL_BYTES];
-    j6e_global_encode(&j6e_s.g, buf);
+    j6e_global_encode(&j6e_s.g, j6e_s.midi_opts, buf);
     if (j6e_store_write(J6_SLOT_GLOBAL, buf, J6_GLOBAL_BYTES) != 0) return -1;
     j6e_s.g_dirty = 0;
     return 0;
 }
 
+static int32_t j6e_save_uchords(void)
+{
+    uint8_t buf[J6_UCHORD_BYTES];
+    j6e_uchords_encode(buf);
+    if (j6e_store_write(J6_SLOT_USER_CHORDS, buf, J6_UCHORD_BYTES) != 0) return -1;
+    j6e_s.uc_dirty = 0;
+    return 0;
+}
+
 /* everything to its power-on state; load = read the store (else defaults) */
-static void j6e_setup(int16_t *fx_mem, uint32_t fx_len, uint32_t load)
+static void j6e_setup(int16_t *fx_mem, uint32_t fx_len, uint32_t load, uint32_t keep_busy)
 {
     uint32_t i;
     uint8_t buf[J6_PAT_BYTES];
@@ -1480,13 +1894,18 @@ static void j6e_setup(int16_t *fx_mem, uint32_t fx_len, uint32_t load)
     j6_synth_init(&j6e_synth, fx_mem, fx_len);
     j6e_s.live_style = 1;
     j6e_s.live_var = 1;
+    j6e_s.phr_gate = 100;
     j6_phrase_set_style(&j6e_plive, 1, 1);
 
     j6e_global_defaults(&j6e_s.g);
+    j6e_uchords_defaults();
     if (load && j6e_s.have_store && j6e_s.store.read) {
         if (j6e_s.store.read(j6e_s.store.ctx, J6_SLOT_GLOBAL, buf, J6_GLOBAL_BYTES) != 0 ||
-            j6e_global_decode(&j6e_s.g, buf) != 0)
+            j6e_global_decode(&j6e_s.g, &j6e_s.midi_opts, buf) != 0)
             j6e_global_defaults(&j6e_s.g);
+        if (j6e_s.store.read(j6e_s.store.ctx, J6_SLOT_USER_CHORDS, buf, J6_UCHORD_BYTES) != 0 ||
+            j6e_uchords_decode(buf) != 0)
+            j6e_uchords_defaults();
         for (i = 0; i < J6_PATTERNS; i++) {
             j6_pattern_t *p = j6_seq_edit(&j6e_seq, i);
             if (j6e_s.store.read(j6e_s.store.ctx, i, buf, J6_PAT_BYTES) != 0 || j6_pattern_decode(p, buf) != 0)
@@ -1501,8 +1920,10 @@ static void j6e_setup(int16_t *fx_mem, uint32_t fx_len, uint32_t load)
     j6e_select(j6e_s.g.pattern);               /* stopped: PATTERN now, which loads the pattern */
     j6e_s.booting = 0;
     j6e_s.g_dirty = 0;
-    j6e_s.busy = 0;
-    J6E_PUBLISH();
+    if (!keep_busy) {
+        j6e_s.busy = 0;
+        J6E_PUBLISH();
+    }
 }
 
 void j6_engine_init(int16_t *fx_mem, uint32_t fx_len, const j6_store_t *store)
@@ -1514,7 +1935,7 @@ void j6_engine_init(int16_t *fx_mem, uint32_t fx_len, const j6_store_t *store)
         j6e_zero(&j6e_s.store, sizeof j6e_s.store);
         j6e_s.have_store = 0;
     }
-    j6e_setup(fx_mem, fx_len, 1);
+    j6e_setup(fx_mem, fx_len, 1, 0);
 }
 
 int32_t j6_engine_write(uint32_t all)
@@ -1530,6 +1951,7 @@ int32_t j6_engine_write(uint32_t all)
         if (j6e_save_pattern(i) != 0) rc = -1;
     }
     if (j6e_s.g_dirty && j6e_save_globals() != 0) rc = -1;   /* PS-3: already muted, so the globals too */
+    if (j6e_s.uc_dirty) (void)j6e_save_uchords();
     j6e_s.busy = 0;
     J6E_PUBLISH();
     return rc;
@@ -1571,6 +1993,14 @@ void j6_engine_poll(void)
         j6e_s.busy = 0;
         J6E_PUBLISH();
     }
+    if (j6e_s.uc_dirty && j6e_s.frames - j6e_s.uc_changed >= J6E_GSAVE_FRAMES && !j6_synth_active(&j6e_synth) &&
+        j6_synth_fx_idle(&j6e_synth)) {
+        j6e_s.busy = 1;
+        J6E_PUBLISH();
+        if (j6e_save_uchords() != 0) j6e_s.uc_dirty = 0;
+        j6e_s.busy = 0;
+        J6E_PUBLISH();
+    }
 }
 
 void j6_engine_factory_reset(void)
@@ -1579,10 +2009,10 @@ void j6_engine_factory_reset(void)
     if (!j6e_s.inited) return;
     j6e_s.busy = 1;
     J6E_PUBLISH();
-    j6e_setup(j6e_s.fx, j6e_s.fx_len, 0);
-    j6e_s.busy = 1;
+    j6e_setup(j6e_s.fx, j6e_s.fx_len, 0, 1);
     for (i = 0; i < J6_PATTERNS; i++) (void)j6e_save_pattern(i);
     (void)j6e_save_globals();
+    (void)j6e_save_uchords();
     j6e_s.busy = 0;
     J6E_PUBLISH();
 }
@@ -1656,4 +2086,240 @@ void j6_engine_set_tap(j6_tap_fn fn, void *ctx)
 {
     j6e_s.tap = fn;
     j6e_s.tap_ctx = ctx;
+}
+
+uint32_t j6_engine_chain_len(void) { return j6e_s.chain_len; }
+uint32_t j6_engine_chain_pos(void) { return j6e_s.chain_on && j6e_s.chain_len >= 2u ? j6e_s.chain_pos : (uint32_t)J6_NONE; }
+uint32_t j6_engine_chain_on(void) { return j6e_s.chain_on && j6e_s.chain_len >= 2u ? 1u : 0u; }
+
+j6_chain_step_t j6_engine_chain_get(uint32_t idx)
+{
+    j6_chain_step_t z = {0, 0};
+    return idx < j6e_s.chain_len ? j6e_s.chain[idx] : z;
+}
+
+int32_t j6_engine_chain_add(uint32_t pat, uint32_t reps)
+{
+    if (pat >= J6_PATTERNS) return -1;
+    if (reps < 1u) reps = 1u;
+    if (reps > 16u) reps = 16u;
+    if (j6e_s.chain_len > 0u && j6e_s.chain[j6e_s.chain_len - 1u].pat == pat) {
+        uint32_t nr = j6e_s.chain[j6e_s.chain_len - 1u].reps + reps;
+        j6e_s.chain[j6e_s.chain_len - 1u].reps = (uint8_t)(nr > 16u ? 16u : nr);
+        if (j6e_s.chain_on && j6e_s.chain_len >= 2u) j6e_chain_arm();
+        return (int32_t)j6e_s.chain_len;
+    }
+    if (j6e_s.chain_len >= J6_CHAIN_MAX) return -1;
+    j6e_s.chain[j6e_s.chain_len].pat = (uint8_t)pat;
+    j6e_s.chain[j6e_s.chain_len].reps = (uint8_t)reps;
+    j6e_s.chain_len++;
+    if (j6e_s.chain_len >= 2u) j6e_s.chain_on = 1;
+    if (j6e_s.chain_on && j6e_s.chain_len >= 2u) j6e_chain_arm();
+    return (int32_t)j6e_s.chain_len;
+}
+
+void j6_engine_chain_pop(void)
+{
+    if (!j6e_s.chain_len) return;
+    if (j6e_s.chain[j6e_s.chain_len - 1u].reps > 1u) {
+        j6e_s.chain[j6e_s.chain_len - 1u].reps--;
+    } else {
+        j6e_s.chain_len--;
+    }
+    if (j6e_s.chain_len < 2u) {
+        j6e_s.chain_on = 0;
+        j6e_s.chain_pos = 0;
+        j6_seq_set_next_loop(&j6e_seq, J6_NONE);
+    } else {
+        if (j6e_s.chain_pos >= j6e_s.chain_len) j6e_s.chain_pos = 0;
+        j6e_chain_arm();
+    }
+}
+
+void j6_engine_chain_clear(void)
+{
+    j6e_s.chain_len = 0;
+    j6e_s.chain_on = 0;
+    j6e_s.chain_pos = 0;
+    j6e_s.chain_rep = 0;
+    j6_seq_set_next_loop(&j6e_seq, J6_NONE);
+}
+
+void j6_engine_chain_enable(uint32_t on)
+{
+    j6e_s.chain_on = (on && j6e_s.chain_len >= 2u) ? 1u : 0u;
+    if (!j6e_s.chain_on) j6_seq_set_next_loop(&j6e_seq, J6_NONE);
+    else j6e_chain_arm();
+}
+
+/* ---- USB SysEx backup / restore (PS-5) ------------------------------------------------------------ */
+
+static uint32_t j6e_pack7(const uint8_t *in, uint32_t n, uint8_t *out, uint32_t cap)
+{
+    uint32_t acc = 0, nb = 0, o = 0;
+    while (n--) {
+        acc |= (uint32_t)(*in++) << nb;
+        nb += 8u;
+        while (nb >= 7u) {
+            if (o < cap) out[o] = (uint8_t)(acc & 0x7Fu);
+            o++;
+            acc >>= 7;
+            nb -= 7u;
+        }
+    }
+    if (nb) {
+        if (o < cap) out[o] = (uint8_t)(acc & 0x7Fu);
+        o++;
+    }
+    return o;
+}
+
+static uint32_t j6e_unpack7(const uint8_t *in, uint32_t n, uint8_t *out, uint32_t max)
+{
+    uint32_t acc = 0, nb = 0, o = 0;
+    while (n--) {
+        acc |= (uint32_t)(*in++ & 0x7Fu) << nb;
+        nb += 7u;
+        while (nb >= 8u && o < max) {
+            out[o++] = (uint8_t)(acc & 0xFFu);
+            acc >>= 8;
+            nb -= 8u;
+        }
+    }
+    return o;
+}
+
+int32_t j6_engine_export_slot(uint32_t slot, uint8_t *out, uint32_t max_len)
+{
+    if (!j6e_s.inited || !out) return -1;
+    if (slot < J6_PATTERNS) {
+        if (max_len < J6_PAT_BYTES) return -1;
+        return (int32_t)j6_pattern_encode(j6_seq_pat(&j6e_seq, slot), out);
+    }
+    if (slot == J6_SLOT_GLOBAL) {
+        if (max_len < J6_GLOBAL_BYTES) return -1;
+        j6e_global_encode(&j6e_s.g, j6e_s.midi_opts, out);
+        return (int32_t)J6_GLOBAL_BYTES;
+    }
+    return -1;
+}
+
+int32_t j6_engine_import_slot(uint32_t slot, const uint8_t *in, uint32_t len)
+{
+    if (!j6e_s.inited || !in) return -1;
+    if (slot < J6_PATTERNS) {
+        j6_pattern_t tmp;
+        if (len != J6_PAT_BYTES || j6_pattern_decode(&tmp, in) != 0) return -1;
+        j6e_s.busy = 1;
+        J6E_PUBLISH();
+        *j6_seq_edit(&j6e_seq, slot) = tmp;
+        if (slot == j6_seq_cur(&j6e_seq)) j6e_load_pattern();
+        j6e_s.busy = 0;
+        J6E_PUBLISH();
+        return 0;
+    }
+    if (slot == J6_SLOT_GLOBAL) {
+        j6_global_t tg;
+        uint8_t midi_opts;
+        if (len != J6_GLOBAL_BYTES || j6e_global_decode(&tg, &midi_opts, in) != 0) return -1;
+        j6e_s.busy = 1;
+        J6E_PUBLISH();
+        j6e_s.g = tg;
+        j6e_s.midi_opts = midi_opts;
+        j6e_s.g_dirty = 1;
+        j6e_s.g_changed = j6e_s.frames;
+        j6_seq_set_countin(&j6e_seq, j6e_s.g.cnti);
+        j6_synth_set(&j6e_synth, J6_SP_TUNE10, j6e_s.g.tune10);
+        j6e_apply_vel();
+        j6e_s.busy = 0;
+        J6E_PUBLISH();
+        return 0;
+    }
+    return -1;
+}
+
+/* Frame (between F0 and F7): 0x7D 'H' 'R' <cmd> ...
+ *   0x01 PING                         -> F0 7D 'H' 'R' 0x81 0x01 0x00 64 <cur> F7
+ *   0x02 GET  <slot 0..64> <half 0..1>-> F0 7D 'H' 'R' 0x82 <slot> <half> <pack7> <chk7> F7
+ *   0x03 PUT  <slot 0..64> <half 0..1> <pack7> <chk7> -> F0 7D 'H' 'R' 0x83 <slot> <half> <rc> F7
+ *   0x04 COMMIT                       -> F0 7D 'H' 'R' 0x84 <rc> F7 */
+int32_t j6_sysex_handle(const uint8_t *body, uint32_t len, uint8_t *reply, uint32_t reply_cap)
+{
+    uint32_t cmd, o = 0;
+    if (!body || !reply || len < 4u || reply_cap < 12u) return 0;
+    if (body[0] != 0x7Du || body[1] != 0x48u || body[2] != 0x52u) return 0;
+    cmd = body[3];
+    reply[o++] = 0xF0u;
+    reply[o++] = 0x7Du;
+    reply[o++] = 0x48u;
+    reply[o++] = 0x52u;
+    if (cmd == 0x01u) {
+        reply[o++] = 0x81u & 0x7Fu;
+        reply[o++] = 1u;
+        reply[o++] = 1u;
+        reply[o++] = (uint8_t)J6_PATTERNS;
+        reply[o++] = (uint8_t)j6_seq_cur(&j6e_seq);
+        reply[o++] = 0xF7u;
+        return (int32_t)o;
+    }
+    if (cmd == 0x02u && len >= 6u) {
+        uint8_t raw[J6_PAT_BYTES];
+        uint32_t slot = body[4], half = body[5], off, chunk, pk, i;
+        int32_t rlen = j6_engine_export_slot(slot, raw, sizeof raw);
+        uint8_t chk = 0;
+        if (rlen <= 0) return 0;
+        off = half ? 272u : 0u;
+        if (off >= (uint32_t)rlen) return 0;
+        chunk = (uint32_t)rlen - off > 272u ? 272u : (uint32_t)rlen - off;
+        reply[o++] = 0x42u;
+        reply[o++] = (uint8_t)slot;
+        reply[o++] = (uint8_t)half;
+        pk = j6e_pack7(raw + off, chunk, reply + o, reply_cap > o + 2u ? reply_cap - o - 2u : 0u);
+        if (o + pk + 2u > reply_cap) return 0;
+        for (i = 0; i < pk; i++) chk ^= reply[o + i];
+        o += pk;
+        reply[o++] = (uint8_t)(chk & 0x7Fu);
+        reply[o++] = 0xF7u;
+        return (int32_t)o;
+    }
+    if (cmd == 0x03u && len >= 8u) {
+        uint32_t slot = body[4], half = body[5], plen = len - 7u, i;
+        uint8_t chk = 0, rc = 1u;
+        for (i = 0; i < plen; i++) chk ^= body[6u + i];
+        if ((chk & 0x7Fu) == (body[len - 1u] & 0x7Fu)) {
+            if (slot == J6_SLOT_GLOBAL && half == 0u) {
+                uint8_t gbuf[J6_GLOBAL_BYTES];
+                if (j6e_unpack7(body + 6u, plen, gbuf, J6_GLOBAL_BYTES) == J6_GLOBAL_BYTES &&
+                    j6_engine_import_slot(J6_SLOT_GLOBAL, gbuf, J6_GLOBAL_BYTES) == 0)
+                    rc = 0u;
+            } else if (slot < J6_PATTERNS && half == 0u) {
+                if (j6e_unpack7(body + 6u, plen, j6e_s.sx_half, 272u) == 272u) {
+                    j6e_s.sx_slot = (uint8_t)slot;
+                    j6e_s.sx_have0 = 1u;
+                    rc = 0u;
+                }
+            } else if (slot < J6_PATTERNS && half == 1u && j6e_s.sx_have0 && j6e_s.sx_slot == slot) {
+                uint8_t full[J6_PAT_BYTES];
+                for (i = 0; i < 272u; i++) full[i] = j6e_s.sx_half[i];
+                if (j6e_unpack7(body + 6u, plen, full + 272u, 272u) == 272u &&
+                    j6_engine_import_slot(slot, full, J6_PAT_BYTES) == 0)
+                    rc = 0u;
+                j6e_s.sx_have0 = 0u;
+            }
+        }
+        reply[o++] = 0x43u;
+        reply[o++] = (uint8_t)slot;
+        reply[o++] = (uint8_t)half;
+        reply[o++] = rc;
+        reply[o++] = 0xF7u;
+        return (int32_t)o;
+    }
+    if (cmd == 0x04u) {
+        int32_t wr = j6_engine_write(1u);
+        reply[o++] = 0x44u;
+        reply[o++] = wr == 0 ? 0u : 1u;
+        reply[o++] = 0xF7u;
+        return (int32_t)o;
+    }
+    return 0;
 }

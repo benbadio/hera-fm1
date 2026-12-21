@@ -80,9 +80,14 @@ static volatile uint32_t fm1_ms;                /* milliseconds since power-on (
 #endif
 #include "fm1_flash.h"
 static uint8_t flash_ok;
+static uint32_t flash_jedec;
 static int st_read(uint32_t off, void *dst, uint32_t n)
 {
     uint8_t *d = dst;
+    if (fl_can_xip(off, n)) {
+        fl_read_xip(off, dst, n);
+        return 0;
+    }
     while (n) {
         uint32_t k = n > 256u ? 256u : n, f = irq_save();
         int rc = FL_FAR(fl_read_ram)(off, d, k);
@@ -230,6 +235,7 @@ extern void isr_timer5(void);
 /* ---- the sound: ALNK0 I2S, two halves; the app renders, the MASTER knob scales, Q15 -> 24 bit (-6 dBFS ceiling) */
 static int32_t abuf[2u * HALF_WORDS] __attribute__((aligned(4)));
 static volatile int32_t master_q12 = 2048;
+static volatile int32_t uac_gain_q12 = -1;      /* < 0: follow master_q12; >= 0: fixed USB audio Q12 gain */
 static void app_audio(int32_t *out, uint32_t n);
 static void app_main(void);
 
@@ -241,17 +247,33 @@ void fm1_alnk0_irq(void)                       /* via isr_alnk0 (hal/fm1_isr.S) 
     fm1_audio_ack_aux(p);
     if (p & FM1_AUDIO_HALF) {
         int32_t *o = &abuf[fm1_audio_free_half() * HALF_WORDS];
+        int32_t ug = uac_gain_q12, mg = master_q12;
         uint32_t i, b;
         for (i = 0; i < HALF_WORDS; i++)
             o[i] = 0;
         uac_render_start();
         app_audio(o, HALF_FRAMES);
-        for (i = 0; i < HALF_WORDS; i++) {
-            int32_t v = (o[i] * master_q12) >> 12;
-            o[i] = v > 32767 ? 32767 : v < -32767 ? -32767 : v;
+        if (ug < 0) {
+            for (i = 0; i < HALF_WORDS; i++) {
+                int32_t v = (o[i] * mg) >> 12;
+                o[i] = v > 32767 ? 32767 : v < -32767 ? -32767 : v;
+            }
+            for (b = 0; b < HALF_FRAMES; b += 32u)
+                uac_tap(o + 2u * b, 32u);       /* the computer records what the speaker plays */
+        } else {
+            int32_t uo[64];
+            for (b = 0; b < HALF_FRAMES; b += 32u) {
+                for (i = 0; i < 64u; i++) {
+                    int32_t v = (o[2u * b + i] * ug) >> 12;
+                    uo[i] = v > 32767 ? 32767 : v < -32767 ? -32767 : v;
+                }
+                uac_tap(uo, 32u);               /* fixed USB audio level, independent of MASTER */
+            }
+            for (i = 0; i < HALF_WORDS; i++) {
+                int32_t v = (o[i] * mg) >> 12;
+                o[i] = v > 32767 ? 32767 : v < -32767 ? -32767 : v;
+            }
         }
-        for (b = 0; b < HALF_FRAMES; b += 32u)
-            uac_tap(o + 2u * b, 32u);           /* the computer records what the speaker plays */
         for (i = 0; i < HALF_WORDS; i++)
             o[i] <<= 7;
         fm1_audio_ack_half();
@@ -260,13 +282,26 @@ void fm1_alnk0_irq(void)                       /* via isr_alnk0 (hal/fm1_isr.S) 
 }
 extern void isr_alnk0(void);
 
+static int32_t batt_pct = -1;                   /* -1: unavailable; else 0..100 % */
+static int32_t platform_batt_pct(void) { return batt_pct; }
+
 /* ---- the main loop's duties: watchdog, USB, the installer's update request, the MASTER knob */
 static void platform_poll(void)
 {
-    static int32_t knob_avg = 512 * 16;
+    static int32_t knob_avg = 512 * 16, batt_avg;
+    static uint32_t adc_ms, batt_ms;
+    static uint8_t adc_ready, batt_ready;
     int32_t a;
     fm1_wdt_feed();
     usb_retry(fm1_ms);
+#if defined(APP_SYSEX_HOOK) && !defined(DINGHY_HOST) && !defined(DINGHY_WEB)
+    {
+        const uint8_t *sxp;
+        uint32_t sxn;
+        if (ota_frame_get(&sxp, &sxn) && APP_SYSEX_HOOK(sxp, sxn))
+            ota_frame_done();
+    }
+#endif
     ota_service();
     if (usb.ota_req) {
         usb.ota_req = 0;
@@ -284,11 +319,26 @@ static void platform_poll(void)
     }
     if (fm1_ms >= 30000u && bootguard.pending)
         bootguard_clear(&bootguard);            /* 30 s up: this firmware boots */
-    if ((a = fm1_adc_read(FM1_ADC_MASTER)) >= 0) {
-        uint32_t k10;
-        knob_avg += (a * 16 - knob_avg) / 8;
-        k10 = (uint32_t)(knob_avg / 16);
-        master_q12 = (int32_t)((k10 * k10) >> 8);
+    if (!adc_ready || (uint32_t)(fm1_ms - adc_ms) >= 5u) {
+        adc_ms = fm1_ms;
+        if ((a = fm1_adc_read(FM1_ADC_MASTER)) >= 0) {
+            uint32_t k10;
+            knob_avg = adc_ready ? knob_avg + (a * 16 - knob_avg) / 8 : a * 16;
+            adc_ready = 1;
+            k10 = (uint32_t)(knob_avg / 16);
+            master_q12 = (int32_t)((k10 * k10) >> 8);
+        }
+    }
+    if (!batt_ready || (uint32_t)(fm1_ms - batt_ms) >= 1000u) {
+        batt_ms = fm1_ms;
+        if ((a = fm1_adc_read(FM1_ADC_BATT)) >= 100) {
+            int32_t raw, pct;
+            batt_avg = batt_ready ? batt_avg + (a * 16 - batt_avg) / 4 : a * 16;
+            batt_ready = 1;
+            raw = batt_avg / 16;                /* ~527 (3.4 V) .. ~651 (4.2 V) on 1:1 divider @ 3.3 V */
+            pct = (raw - 527) * 100 / (651 - 527);
+            batt_pct = pct < 0 ? 0 : pct > 100 ? 100 : pct;
+        }
     }
 }
 
@@ -335,7 +385,10 @@ void fm1_cstart(void)
     fm1_boot.p3_rst = (uint8_t)p3;
     if (boot_mode == BOOT_RECOVERY || recovery_key())
         recovery_main();                        /* OCT- at power-on: the USB rescue */
-    flash_ok = (uint8_t)FL_JEDEC_OK(FL_FAR(fl_jedec_ram)());
+    flash_jedec = FL_FAR(fl_jedec_ram)();
+    flash_ok = (uint8_t)FL_JEDEC_OK(flash_jedec);
+    if (flash_ok)
+        fl_plain_window_init();
     ota_boot_cleanup();
     lcd_init();
     lcd_fill(0, 0, 240, 240, C_BLACK);

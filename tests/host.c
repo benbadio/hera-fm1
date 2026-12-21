@@ -51,6 +51,8 @@ static int32_t fm1_enc_take(uint32_t e)
     return d;
 }
 static void fm1_led_key(uint32_t id, int on) { (void)id; (void)on; }
+static int32_t platform_batt_pct(void) { return -1; }
+static void fm1_led_key_dim(uint32_t id, int on) { (void)id; (void)on; }
 
 /* the screen: 240 x 240 RGB565, as the ST7789 gets it (gfx.c sends the bytes swapped) */
 static uint16_t fb[240 * 240];

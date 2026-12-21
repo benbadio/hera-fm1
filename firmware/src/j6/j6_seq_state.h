@@ -49,6 +49,7 @@ struct j6_seq_s {
     uint32_t park_at;                /* elapsed sub-tick time of the parked window start (shuffle > 0) */
     uint32_t park_len;               /* window length (ticks) of the parked window */
     uint32_t pf_pos;                 /* boundary whose window was opened early (shuffle < 0) */
+    uint32_t rng;                    /* xorshift32 state for per-step probability */
     uint8_t plain_note[J6S_PLAIN_MAX];  /* STYLE OFF notes sounding (SQ-23) */
     uint8_t park_note[J6_STEP_NOTES];   /* notes of the parked window */
     uint8_t nplain;
@@ -77,7 +78,8 @@ struct j6_seq_s {
     uint8_t cfg_plain_legato;        /* J6_CFG_PLAIN_LEGATO */
     uint8_t wplain_inh;              /* the STYLE OFF window playing (wstep) took STYLE OFF from the
                                         pattern phrase (PH-20: STYLE ON then applies at once) */
-    uint8_t reserved[2];
+    uint8_t next_loop;               /* pattern to switch to at full loop wrap (song chain), or J6_NONE */
+    uint8_t reserved;
 };
 
 J6_STATIC_ASSERT(clock_fits_budget, sizeof(struct j6_clock_s) <= J6_RAM_CLOCK_MAX);
