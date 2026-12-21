@@ -307,6 +307,7 @@ void j6_seq_init(j6_seq_t *s)
     s->clip_ok = 0;
     s->cur = 0;
     s->queued = J6_NONE;
+    s->next_loop = J6_NONE;
     s->state = J6_SEQ_STOPPED;
     s->countin = 0;
     s->vel = J6_VELO_DEF;
@@ -404,6 +405,12 @@ void j6_seq_select(j6_seq_t *s, uint32_t idx, j6_evq_t *q)
 uint32_t j6_seq_queued(const j6_seq_t *s)
 {
     return s ? s->queued : (uint32_t)J6_NONE;
+}
+
+void j6_seq_set_next_loop(j6_seq_t *s, uint32_t idx)
+{
+    if (!s) return;
+    s->next_loop = idx < J6_PATTERNS ? (uint8_t)idx : (uint8_t)J6_NONE;
 }
 
 void j6_seq_play(j6_seq_t *s, uint32_t from_step, j6_evq_t *q)
@@ -549,6 +556,21 @@ void j6_seq_tick(j6_seq_t *s, j6_evq_t *q)
         s->wstep = J6_NONE;
         s->cur = s->queued;
         s->queued = J6_NONE;
+        s->next_loop = J6_NONE;
+        s->cur_inherit = 1;
+        j6s_push(q, J6_EV_PATTERN, 0, 0, 0, s->cur);
+        p = &s->pat[s->cur];
+        sl = j6_pattern_step_ticks(p);
+        len = j6_pattern_len_ticks(p);
+        pos = 0;
+        switched = 1;
+    } else if (wrapped && s->next_loop < J6_PATTERNS) {
+        j6s_plain_due(s, q, now16, 0);
+        j6s_plain_cut(s, q, 0);
+        s->park_n = 0;
+        s->wstep = J6_NONE;
+        s->cur = s->next_loop;
+        s->next_loop = J6_NONE;
         s->cur_inherit = 1;
         j6s_push(q, J6_EV_PATTERN, 0, 0, 0, s->cur);
         p = &s->pat[s->cur];

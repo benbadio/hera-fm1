@@ -104,6 +104,9 @@ struct j6e_state {
     uint32_t copy_save[2];           /* SQ-45 destinations to write (bit per pattern) */
     uint8_t uchords[J6_USER_CHORD_SETS][J6_CHORDS][J6_CHORD_NOTES];
     uint32_t uc_dirty, uc_changed;
+    /* song / pattern chain */
+    j6_chain_step_t chain[J6_CHAIN_MAX];
+    uint8_t chain_len, chain_on, chain_pos, chain_rep;
 
     /* panel */
     int8_t oct;
@@ -538,6 +541,7 @@ static void j6e_note_off(const j6_event_t *e, uint32_t tick)
 static void j6e_route(j6_evq_t *q, uint32_t tick);
 static void j6e_load_pattern(void);
 static void j6e_live_update(void);
+static void j6e_select(uint32_t idx);
 
 static void j6e_fire(const j6_event_t *e, uint32_t tick)
 {
@@ -568,6 +572,22 @@ static void j6e_seq_held(uint32_t tick)
     j6e_route(&j6e_s.q2, tick);
 }
 
+static void j6e_chain_arm(void)
+{
+    uint32_t nxt;
+    if (!j6e_s.chain_on || j6e_s.chain_len < 2u) {
+        j6_seq_set_next_loop(&j6e_seq, J6_NONE);
+        return;
+    }
+    if (j6e_s.chain_pos >= j6e_s.chain_len) j6e_s.chain_pos = 0;
+    if (j6e_s.chain_rep + 1u >= j6e_s.chain[j6e_s.chain_pos].reps) {
+        nxt = (j6e_s.chain_pos + 1u) % j6e_s.chain_len;
+        j6_seq_set_next_loop(&j6e_seq, j6e_s.chain[nxt].pat);
+    } else {
+        j6_seq_set_next_loop(&j6e_seq, J6_NONE);
+    }
+}
+
 static void j6e_route(j6_evq_t *q, uint32_t tick)
 {
     uint32_t i;
@@ -596,14 +616,34 @@ static void j6e_route(j6_evq_t *q, uint32_t tick)
                 j6e_s.g_changed = j6e_s.frames;
             }
             if (j6e_s.g.txpc && !j6e_s.booting) j6e_mo(0xC0u | ((uint32_t)(j6e_s.g.pcch - 1u) & 0x0Fu), e->arg, 0);
+            if (j6e_s.chain_on && j6e_s.chain_len >= 2u && j6_seq_state(&j6e_seq) == J6_SEQ_PLAYING) {
+                uint32_t nxt = (j6e_s.chain_pos + 1u) % j6e_s.chain_len;
+                if (e->arg == j6e_s.chain[nxt].pat) {
+                    j6e_s.chain_pos = (uint8_t)nxt;
+                    j6e_s.chain_rep = 0;
+                    j6e_chain_arm();
+                }
+            }
             j6e_load_pattern();
+            break;
+        case J6_EV_LOOP:
+            j6e_tap(e, tick, J6_NO_NOTE);
+            if (j6e_s.chain_on && j6e_s.chain_len >= 2u) {
+                j6e_s.chain_rep++;
+                j6e_chain_arm();
+            }
             break;
         case J6_EV_START:
             j6e_tap(e, tick, J6_NO_NOTE);
+            if (j6e_s.chain_on && j6e_s.chain_len >= 2u) {
+                j6e_s.chain_rep = 0;
+                j6e_chain_arm();
+            }
             j6e_mo(0xFAu, 0, 0);
             break;
         case J6_EV_STOP:
             j6e_tap(e, tick, J6_NO_NOTE);
+            j6_seq_set_next_loop(&j6e_seq, J6_NONE);
             j6e_mo(0xFCu, 0, 0);
             j6_evq_clear(&j6e_s.q2);
             j6_phrase_stop(&j6e_pseq, &j6e_s.q2);
@@ -937,6 +977,12 @@ static void j6e_mark_global(void)
 
 static void j6e_play(uint32_t from)
 {
+    if (j6e_s.chain_on && j6e_s.chain_len >= 2u) {
+        j6e_s.chain_pos = 0;
+        j6e_s.chain_rep = 0;
+        if (j6_seq_cur(&j6e_seq) != j6e_s.chain[0].pat) j6e_select(j6e_s.chain[0].pat);
+        j6e_chain_arm();
+    }
     j6_evq_clear(&j6e_s.q);
     j6_seq_play(&j6e_seq, from, &j6e_s.q);
     j6e_route(&j6e_s.q, j6e_s.tick);
@@ -1895,4 +1941,68 @@ void j6_engine_set_tap(j6_tap_fn fn, void *ctx)
 {
     j6e_s.tap = fn;
     j6e_s.tap_ctx = ctx;
+}
+
+uint32_t j6_engine_chain_len(void) { return j6e_s.chain_len; }
+uint32_t j6_engine_chain_pos(void) { return j6e_s.chain_on && j6e_s.chain_len >= 2u ? j6e_s.chain_pos : (uint32_t)J6_NONE; }
+uint32_t j6_engine_chain_on(void) { return j6e_s.chain_on && j6e_s.chain_len >= 2u ? 1u : 0u; }
+
+j6_chain_step_t j6_engine_chain_get(uint32_t idx)
+{
+    j6_chain_step_t z = {0, 0};
+    return idx < j6e_s.chain_len ? j6e_s.chain[idx] : z;
+}
+
+int32_t j6_engine_chain_add(uint32_t pat, uint32_t reps)
+{
+    if (pat >= J6_PATTERNS) return -1;
+    if (reps < 1u) reps = 1u;
+    if (reps > 16u) reps = 16u;
+    if (j6e_s.chain_len > 0u && j6e_s.chain[j6e_s.chain_len - 1u].pat == pat) {
+        uint32_t nr = j6e_s.chain[j6e_s.chain_len - 1u].reps + reps;
+        j6e_s.chain[j6e_s.chain_len - 1u].reps = (uint8_t)(nr > 16u ? 16u : nr);
+        if (j6e_s.chain_on && j6e_s.chain_len >= 2u) j6e_chain_arm();
+        return (int32_t)j6e_s.chain_len;
+    }
+    if (j6e_s.chain_len >= J6_CHAIN_MAX) return -1;
+    j6e_s.chain[j6e_s.chain_len].pat = (uint8_t)pat;
+    j6e_s.chain[j6e_s.chain_len].reps = (uint8_t)reps;
+    j6e_s.chain_len++;
+    if (j6e_s.chain_len >= 2u) j6e_s.chain_on = 1;
+    if (j6e_s.chain_on && j6e_s.chain_len >= 2u) j6e_chain_arm();
+    return (int32_t)j6e_s.chain_len;
+}
+
+void j6_engine_chain_pop(void)
+{
+    if (!j6e_s.chain_len) return;
+    if (j6e_s.chain[j6e_s.chain_len - 1u].reps > 1u) {
+        j6e_s.chain[j6e_s.chain_len - 1u].reps--;
+    } else {
+        j6e_s.chain_len--;
+    }
+    if (j6e_s.chain_len < 2u) {
+        j6e_s.chain_on = 0;
+        j6e_s.chain_pos = 0;
+        j6_seq_set_next_loop(&j6e_seq, J6_NONE);
+    } else {
+        if (j6e_s.chain_pos >= j6e_s.chain_len) j6e_s.chain_pos = 0;
+        j6e_chain_arm();
+    }
+}
+
+void j6_engine_chain_clear(void)
+{
+    j6e_s.chain_len = 0;
+    j6e_s.chain_on = 0;
+    j6e_s.chain_pos = 0;
+    j6e_s.chain_rep = 0;
+    j6_seq_set_next_loop(&j6e_seq, J6_NONE);
+}
+
+void j6_engine_chain_enable(uint32_t on)
+{
+    j6e_s.chain_on = (on && j6e_s.chain_len >= 2u) ? 1u : 0u;
+    if (!j6e_s.chain_on) j6_seq_set_next_loop(&j6e_seq, J6_NONE);
+    else j6e_chain_arm();
 }

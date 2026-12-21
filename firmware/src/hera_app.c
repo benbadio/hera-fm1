@@ -300,8 +300,12 @@ static void enc_presets(int32_t d, const j6_status_t *s)
     } else if (pg == PG_SOUNDS) {              /* a sound a detent, GLO a bank */
         j6_engine_set(J6_P_SOUND, clampi(j6_engine_get(J6_P_SOUND) + d * (ui.glo ? 8 : 1), 0, (int32_t)J6_SOUNDS - 1));
     } else if (pg == PG_PATTERNS) {
-        int32_t q = s->queued != J6_NONE ? (int32_t)s->queued : (int32_t)s->pattern;   /* a pattern a detent, GLO a bank */
-        j6_engine_cmd(J6_CMD_PATTERN, clampi(q + d * (ui.glo ? 8 : 1), 0, (int32_t)J6_PATTERNS - 1));
+        if (ui.pat_copy_dst < J6_PATTERNS) {
+            ui.pat_copy_dst = (uint8_t)clampi((int32_t)ui.pat_copy_dst + d * (ui.glo ? 8 : 1), 0, (int32_t)J6_PATTERNS - 1);
+        } else {
+            int32_t q = s->queued != J6_NONE ? (int32_t)s->queued : (int32_t)s->pattern;   /* a pattern a detent, GLO a bank */
+            j6_engine_cmd(J6_CMD_PATTERN, clampi(q + d * (ui.glo ? 8 : 1), 0, (int32_t)J6_PATTERNS - 1));
+        }
     } else if (pg == PG_SEQ && !ui.glo) {      /* the step: the first turn picks the page's first step */
         int32_t n = s->sel_step != J6_NONE ? clampi((int32_t)s->sel_step + d, 0, (int32_t)J6_STEPS - 1)
                                            : (int32_t)ui.seq_page * 16;
@@ -363,6 +367,40 @@ static uint32_t page_key(uint32_t key, const j6_status_t *s)
             }
             return 1;
         }
+    } else if (ui.page == PG_PATTERNS && ui.glo && w >= 0 && w < 6) {
+        if (w == 0) {                          /* GLO + F3: arm/cancel pattern copy */
+            if (ui.pat_copy_dst < J6_PATTERNS) {
+                ui.pat_copy_dst = 0xFFu;
+                ui_popup("Copy", "cancelled");
+            } else {
+                ui.pat_copy_dst = (uint8_t)((s->pattern + 1u) % J6_PATTERNS);
+                ui_popup("Copy target", "PRESETS + GLO+G3");
+            }
+        } else if (w == 1) {                   /* GLO + G3: execute pattern copy (SQ-45) */
+            if (ui.pat_copy_dst < J6_PATTERNS) {
+                char pbuf[8];
+                h_pat(pbuf, ui.pat_copy_dst);
+                j6_engine_cmd(J6_CMD_PATTERN_COPY, (int32_t)ui.pat_copy_dst);
+                ui.pat_copy_dst = 0xFFu;
+                ui_popup("Copied to", pbuf);
+            }
+        } else if (w == 2) {                   /* GLO + A3: append current pattern to song chain */
+            char pbuf[8];
+            h_pat(pbuf, s->pattern);
+            if (j6_engine_chain_add(s->pattern, 1u) > 0) ui_popup("Chain +", pbuf);
+            else ui_popup("Chain", "full (16 max)");
+        } else if (w == 3) {                   /* GLO + B3: pop last chain entry */
+            j6_engine_chain_pop();
+            ui_popup("Chain", "removed last");
+        } else if (w == 4) {                   /* GLO + C4: toggle chain mode */
+            uint32_t next = !j6_engine_chain_on();
+            j6_engine_chain_enable(next);
+            ui_popup("Song chain", j6_engine_chain_on() ? "on" : "off");
+        } else if (w == 5) {                   /* GLO + D4: clear chain */
+            j6_engine_chain_clear();
+            ui_popup("Song chain", "cleared");
+        }
+        return 1;
     }
     return 0;                                  /* every other page: keys play, so you hear what you pick */
 }
@@ -485,6 +523,9 @@ static void buttons(const j6_status_t *s)
             if (act == HERA_ACT_CLEAR) {
                 j6_engine_cmd(J6_CMD_PATTERN_CLEAR, 0);
                 ui_popup("Pattern cleared", "SAVE to keep it");
+            } else if (act == HERA_ACT_INIT) {
+                j6_engine_cmd(J6_CMD_PATTERN_INIT, 0);
+                ui_popup("Pattern init", "SAVE to keep it");
             } else {
                 hera_flash_mute();
                 j6_engine_factory_reset();
@@ -617,6 +658,7 @@ static void hera_setup(void)
     j6_engine_init(hera_fx, J6_FX_MEM_LEN, &hera_store);
     ui.page = PG_PLAY;
     ui.chord_key = 0xFFu;
+    ui.pat_copy_dst = 0xFFu;
     ui.set_cursor = 1;
     splash();
     t_splash = fm1_ms + 1200u;
