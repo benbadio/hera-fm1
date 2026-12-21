@@ -227,6 +227,9 @@ static const hera_item_t SET_ITEMS[] = {
     {J6_P_TXPC, "Send prog. change"},
     {J6_P_RXPC, "Receive prog. ch."},
     {J6_P_PCCH, "Prog. change ch."},
+    {J6_P_CHORD_TX, "Chord MIDI out"},
+    {J6_P_MIDI_CHORD, "MIDI in -> chords"},
+    {J6_P_MIDI_CC, "Knob MIDI CC"},
     {-1, "SYNC"},
     {J6_P_SYNC, "Clock source"},
     {J6_P_SCLK, "Sync pulses/beat"},
@@ -255,6 +258,7 @@ static void h_value(char *b, uint32_t id, int32_t v)
     case J6_P_TRAN: case J6_P_KEY: case J6_P_OCT: h_signed(b, v); return;
     case J6_P_PCHG: if (v == 0) h_cat(b, "Next step"); else h_cat(h_cat(h_num(b, v), v == 1 ? " beat" : " beats"), ""); return;
     case J6_P_DSYNC: case J6_P_THRU: case J6_P_TXPC: case J6_P_RXPC: case J6_P_CHDL:
+    case J6_P_CHORD_TX: case J6_P_MIDI_CHORD: case J6_P_MIDI_CC:
         h_cat(b, v ? "On" : "Off");
         return;
     case J6_P_HOLDE: h_cat(b, v ? "Keep" : "Release"); return;

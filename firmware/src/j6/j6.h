@@ -581,6 +581,9 @@ typedef struct {
 } j6_global_t;                       /* 16 bytes */
 #define J6_OPT_HOLD_KEEP 0x01u       /* HoLd.E = KEEP: entering step edit leaves the HOLD latch on (D1) */
 #define J6_OPT_CHORD_RETRIG 0x02u    /* cHd.L = OFF: a chord change retriggers shared notes too (D3) */
+#define J6_OPT_CHORD_TX 0x04u        /* transmit live Chord Mode block chords on MIDI out (MI-2) */
+#define J6_OPT_MIDI_CHORD 0x08u      /* expand incoming MIDI notes through Chord Mode (relaxes CH-9) */
+#define J6_OPT_MIDI_CC 0x10u         /* send and receive MIDI CC for K1..K4 synth/FX knobs */
 #define J6_GLOBAL_FORMAT 1u
 #define J6_GLOBAL_BYTES 32u          /* encoded size in storage (format byte + fields + zero padding) */
 
@@ -840,6 +843,9 @@ enum {
     J6_P_KEY,             /* KEY transpose -12..12 */
     J6_P_HOLDE,           /* HoLd.E: 0 = OFF (entering step edit releases HOLD), 1 = KEEP (D1) */
     J6_P_CHDL,            /* cHd.L: 1 = On (shared chord notes keep sounding), 0 = OFF retrigger (D3) */
+    J6_P_CHORD_TX,        /* send live block chords on MIDI out: 0 = Off, 1 = On */
+    J6_P_MIDI_CHORD,      /* incoming MIDI notes trigger Chord Mode: 0 = Off, 1 = On */
+    J6_P_MIDI_CC,         /* bidirectional MIDI CC for K1..K4 knobs: 0 = Off, 1 = On */
     /* panel state (not saved, HD-4) */
     J6_P_OCT,             /* octave -3..3 */
     J6_P_HOLD,            /* HOLD latch 0/1 (outside step edit) */
