@@ -1,4 +1,6 @@
 /* SPDX-License-Identifier: GPL-3.0-only */
+#include <stdint.h>
+
 /* HERA: a J-6-style chord groovebox for the M-VAVE FM-1 (chord sets, phrase styles, a 64-pattern step
  * sequencer, a Juno-style synth). Juno's Greek counterpart is Hera.
  *
