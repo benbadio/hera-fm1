@@ -2030,6 +2030,39 @@ static void test_kill_fades(void)
     CHECK(j6t_peak(bufa + 2u * 1024u, 1024u) > 0);
 }
 
+static void test_sound_designer_and_lfo(void)
+{
+    int32_t out1[2 * J6_BLOCK], out2[2 * J6_BLOCK];
+    uint32_t i;
+    j6_synth_init(&sa, fxa, J6_FX_MEM_LEN);
+    /* Live oscillator & chorus/HPF edits */
+    j6_synth_set(&sa, J6_SP_SAW, 0);
+    j6_synth_set(&sa, J6_SP_PULSE, 127);
+    j6_synth_set(&sa, J6_SP_PW, 32);
+    j6_synth_set(&sa, J6_SP_HPF, 2);
+    j6_synth_set(&sa, J6_SP_CHORUS, 3);
+    CHECK_EQ(j6_synth_get(&sa, J6_SP_SAW), 0);
+    CHECK_EQ(j6_synth_get(&sa, J6_SP_PULSE), 127);
+    CHECK_EQ(j6_synth_get(&sa, J6_SP_HPF), 2);
+    CHECK_EQ(j6_synth_get(&sa, J6_SP_CHORUS), 3);
+    /* LFO VCF modulation produces bounded, audible difference */
+    j6_synth_set(&sa, J6_SP_ATTACK, 0);
+    j6_synth_set(&sa, J6_SP_CUTOFF, 64);
+    j6_synth_set(&sa, J6_SP_LFO_RATE, 80);
+    j6_synth_set(&sa, J6_SP_LFO_VCF, 100);
+    j6_synth_set(&sa, J6_SP_LFO_PWM, 80);
+    j6_synth_set(&sa, J6_SP_LFO_PITCH, 40);
+    j6_synth_note_on(&sa, 60, 120);
+    memset(out1, 0, sizeof out1);
+    for (i = 0; i < 4; i++) j6_synth_render(&sa, out1, J6_BLOCK);
+    CHECK(j6t_peak(out1, J6_BLOCK) > 500);
+    CHECK(j6t_peak(out1, J6_BLOCK) <= J6_OUT_MAX);
+    memset(out2, 0, sizeof out2);
+    for (i = 0; i < 16; i++) j6_synth_render(&sa, out2, J6_BLOCK);
+    CHECK(j6t_peak(out2, J6_BLOCK) <= J6_OUT_MAX);
+    j6_synth_note_off(&sa, 60);
+}
+
 int main(void)
 {
     RUN(test_kill_fades);
@@ -2079,5 +2112,6 @@ int main(void)
     RUN(test_fx_gate_tail);
     RUN(test_demo_wav);
     RUN(test_cpu_time);
+    RUN(test_sound_designer_and_lfo);
     return j6t_report("synth");
 }

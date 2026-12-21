@@ -116,9 +116,12 @@
 #define J6_SOUNDS 64u
 #define J6_KNOBS 8u
 #define J6_CHORD_SETS 100u
+#define J6_USER_CHORD_SETS 8u        /* custom user chord sets 100..107 (U1..U8) */
+#define J6_TOTAL_CHORD_SETS (J6_CHORD_SETS + J6_USER_CHORD_SETS)
 #define J6_CHORDS 12u                /* chords per set, one per key C .. B */
 #define J6_CHORD_NOTES 4u            /* notes per chord, at most */
-#define J6_STYLES 9u
+#define J6_STYLES 10u
+#define J6_STYLE_EUCLID 10u          /* bonus Euclidean rhythm style (E(k, 16)) */
 #define J6_VARS 12u
 #define J6_TABLE_STYLE_FIRST 6u      /* styles 6..9 come from the phrase tables (PH-17) */
 #define J6_TABLE_STYLES 4u
@@ -268,7 +271,9 @@ static inline uint32_t j6_phr_var(uint8_t p)
 enum { J6_CAT_ARP = 1, J6_CAT_BEAT = 2, J6_CAT_PHRASE = 3 };
 static inline uint32_t j6_style_cat(uint32_t style)
 {
-    return style <= 2u ? J6_CAT_ARP : style <= 5u ? J6_CAT_BEAT : J6_CAT_PHRASE;
+    if (style <= 2u) return J6_CAT_ARP;
+    if (style <= 5u || style == J6_STYLE_EUCLID) return J6_CAT_BEAT;
+    return J6_CAT_PHRASE;
 }
 
 /* Key codes and chord tags. A chord tag (step field `chord`, SQ-3) records which chord key entered a
@@ -518,6 +523,23 @@ enum {
     J6_SP_DLY_SYNC,       /* d.Syn 0/1 */
     J6_SP_TEMPO10,        /* tempo for d.Syn, J6_TEMPO10_MIN..MAX */
     J6_SP_TUNE10,         /* tUnE J6_TUNE10_MIN..MAX (SD-8) */
+    /* Juno-60 Sound Designer + LFO parameters (live editable on top of the loaded sound) */
+    J6_SP_SAW,            /* 0..127 */
+    J6_SP_PULSE,          /* 0..127 */
+    J6_SP_PW,             /* 0..127 (64 = square) */
+    J6_SP_SUB,            /* 0..127 */
+    J6_SP_NOISE,          /* 0..127 */
+    J6_SP_DECAY,          /* 0..127 */
+    J6_SP_SUSTAIN,        /* 0..127 */
+    J6_SP_ENV_AMT,        /* 0..127 (64 = none) */
+    J6_SP_KEY_TRACK,      /* 0..127 */
+    J6_SP_DETUNE,         /* 0..127 */
+    J6_SP_HPF,            /* 0..3: flat, bass boost, HPF low, HPF high */
+    J6_SP_CHORUS,         /* 0..3: off, I, II, I+II */
+    J6_SP_LFO_RATE,       /* 0..127 (~0.1 .. 16 Hz) */
+    J6_SP_LFO_PWM,        /* 0..127 (LFO -> pulse width) */
+    J6_SP_LFO_VCF,        /* 0..127 (LFO -> filter cutoff) */
+    J6_SP_LFO_PITCH,      /* 0..127 (LFO -> pitch vibrato) */
     J6_SP_COUNT
 };
 
@@ -581,6 +603,14 @@ typedef struct {
 } j6_global_t;                       /* 16 bytes */
 #define J6_OPT_HOLD_KEEP 0x01u       /* HoLd.E = KEEP: entering step edit leaves the HOLD latch on (D1) */
 #define J6_OPT_CHORD_RETRIG 0x02u    /* cHd.L = OFF: a chord change retriggers shared notes too (D3) */
+#define J6_OPT_VOICING_SHIFT 2u      /* bits 2..3: J6_VOICE_* (0..3) */
+#define J6_OPT_VOICING_MASK 0x0Cu
+#define J6_OPT_INV_SHIFT 4u          /* bits 4..5: chord inversion (0..3) */
+#define J6_OPT_INV_MASK 0x30u
+#define J6_OPT_COMPASS_OFF 0x40u     /* CoMP = OFF: hide harmonic next-chord compass hints */
+#define J6_MIDI_OPT_CHORD_TX 0x01u   /* transmit live Chord Mode block chords on MIDI out (MI-2) */
+#define J6_MIDI_OPT_MIDI_CHORD 0x02u /* expand incoming MIDI notes through Chord Mode (relaxes CH-9) */
+#define J6_MIDI_OPT_MIDI_CC 0x04u    /* send and receive MIDI CC for K1..K4 synth/FX knobs */
 #define J6_GLOBAL_FORMAT 1u
 #define J6_GLOBAL_BYTES 32u          /* encoded size in storage (format byte + fields + zero padding) */
 
@@ -610,8 +640,27 @@ uint32_t j6_chord_raw(uint32_t set, uint32_t idx, uint8_t out[J6_CHORD_NOTES]);
 uint32_t j6_chord_notes(uint32_t set, int32_t key, int32_t oct, int32_t key_tr,
                         uint8_t out[J6_CHORD_NOTES], uint8_t *tag);
 
+/* chord voicing modes applied to chord-mode output */
+enum {
+    J6_VOICE_RAW = 0,                /* J-6 chord table voicing as listed */
+    J6_VOICE_SMOOTH,                 /* voice-lead tones by +-12 toward the previous chord */
+    J6_VOICE_DROP2,                  /* drop the 2nd-highest voice an octave for open spread */
+    J6_VOICE_BASS,                   /* drop the lowest voice an octave for deep bass support */
+    J6_VOICE_COUNT
+};
+
+/* Apply voicing mode (J6_VOICE_*) and inversion (0..3) to ascending notes[0..n-1] in place.
+ * In J6_VOICE_SMOOTH, ref[0..ref_n-1] is the previous chord (ref_n == 0 uses center 60).
+ * Result stays ascending, distinct and within 0..127; unused tail slots are J6_NO_NOTE. */
+uint32_t j6_chord_voice(uint8_t notes[J6_CHORD_NOTES], uint32_t n, uint32_t mode, uint32_t inv,
+                        const uint8_t *ref, uint32_t ref_n);
+
 const char *j6_chord_name(uint32_t set, uint32_t idx);   /* "Cadd9"; "" if out of range */
 const char *j6_chord_genre(uint32_t set);               /* "Pop"; "" if out of range */
+/* Jump to the first set of the next (dir > 0) or previous (dir < 0) distinct genre among 0..99. */
+uint32_t j6_chord_next_genre(uint32_t set, int32_t dir);
+/* 12-bit mask of up to `max_hints` harmonically compatible follow-up chord keys in `set` from `from_idx`. */
+uint16_t j6_chord_suggest(uint32_t set, uint32_t from_idx, uint32_t max_hints);
 
 /* "C4", "F#3", "C-1" (C-1: C4 = 60) into buf; "--" for a note above 127 */
 void j6_note_name(uint32_t note, char buf[5]);
@@ -659,6 +708,11 @@ void j6_phrase_set_bank(j6_phrase_t *p, const j6_phrase_bank_t *bank);   /* NULL
 void j6_phrase_set_style(j6_phrase_t *p, uint32_t style, uint32_t var);  /* 1..9, 1..12; from the next hit */
 void j6_phrase_set_vel(j6_phrase_t *p, uint32_t vel, uint32_t accent_vel); /* vELo, A.vLo (PH-8) */
 void j6_phrase_set_shuffle(j6_phrase_t *p, int32_t shuffle);           /* -90..90 (SQ-7) */
+/* Gate scale percentage (25..150, default 100 = exact J-6 gate). */
+void j6_phrase_set_gate(j6_phrase_t *p, uint32_t pct);
+/* 16-bit step mask for Euclidean style 10 variation 1..12 (bit i = 16th-note step i hits). */
+uint32_t j6_phrase_euclid_mask(uint32_t var);
+uint32_t j6_phrase_euclid_hits(uint32_t var);
 /* H := notes[0..n-1] (any order; sorted, deduplicated; with more than 4 the last 4 given are kept).
  * Pushes the immediate NOTE_OFFs / late-join NOTE_ONs of the set change into q (sub 0). */
 void j6_phrase_set_held(j6_phrase_t *p, const uint8_t *notes, uint32_t n, j6_evq_t *q);
@@ -708,7 +762,11 @@ uint32_t j6_step_key_chord(j6_pattern_t *p, uint32_t step, const uint8_t *notes,
 uint32_t j6_step_tie(j6_pattern_t *p, uint32_t step, uint8_t *target);
 /* SQ-15: the step's phrase byte (bit 7 = STYLE flag) */
 void j6_step_set_phrase(j6_pattern_t *p, uint32_t step, uint32_t phrase);
+/* Per-step play probability encoded in step->spare (0 = 100%, 1..9 = 10..90%). */
+uint32_t j6_step_prob_pct(const j6_step_t *s);
+void j6_step_set_prob(j6_pattern_t *p, uint32_t step, uint32_t pct);
 void j6_pattern_insert(j6_pattern_t *p, uint32_t step);  /* SQ-42 INSR */
+void j6_pattern_delete_step(j6_pattern_t *p, uint32_t step); /* inverse of INSR: pull later steps left */
 void j6_pattern_dupl(j6_pattern_t *p);                   /* SQ-43 DUPL */
 void j6_pattern_set_last(j6_pattern_t *p, uint32_t last); /* clamped to 1..64 */
 void j6_pattern_page(j6_pattern_t *p, uint32_t page);    /* SQ-5: choosing page 0..7 may raise last */
@@ -739,6 +797,9 @@ void j6_seq_set_countin(j6_seq_t *s, uint32_t beats);     /* Cnt.I: 0 = off, 2..
  * queued or the current pattern again while playing cancels the queue. */
 void j6_seq_select(j6_seq_t *s, uint32_t idx, j6_evq_t *q);
 uint32_t j6_seq_queued(const j6_seq_t *s);   /* the queued pattern or J6_NONE */
+/* Arm a pattern switch at the end of the current pattern's full loop (used by song/pattern chaining).
+ * Pass J6_NONE to disarm. Ignored if a manual j6_seq_select() queue is active. */
+void j6_seq_set_next_loop(j6_seq_t *s, uint32_t idx);
 /* SQ-20, SQ-30, SQ-31: start at `from_step` (0 = PLAY); START(from_step) comes with the first tick.
  * From STANDBY: with Cnt.I off, playback and recording start together at from_step; with Cnt.I set,
  * the count-in runs first and then playback and recording start at step 0. Ignored unless STOPPED or
@@ -806,6 +867,9 @@ uint32_t j6_synth_fx_idle(const j6_synth_t *s);  /* 1 = delay, reverb and chorus
  * read / write return 0 on success. The firmware maps a slot to one 4 KiB flash sector with a length and
  * a CRC; the host tests use RAM. NULL store = nothing persists. */
 #define J6_SLOT_GLOBAL 64u
+#define J6_SLOT_USER_CHORDS 65u
+#define J6_UCHORD_FORMAT 1u
+#define J6_UCHORD_BYTES (1u + J6_USER_CHORD_SETS * J6_CHORDS * J6_CHORD_NOTES) /* 385 bytes */
 typedef struct {
     int (*read)(void *ctx, uint32_t slot, uint8_t *buf, uint32_t len);
     int (*write)(void *ctx, uint32_t slot, const uint8_t *buf, uint32_t len);
@@ -831,8 +895,9 @@ enum {
     /* the phrase controls: outside step edit the current pattern's phrase (PH-20), in step edit the
        selected step's phrase (SQ-15) */
     J6_P_STYLE_ON,        /* STYLE [ON] 0/1 */
-    J6_P_STYLE,           /* STYLE knob 1..9 */
+    J6_P_STYLE,           /* STYLE knob 1..10 */
     J6_P_VAR,             /* VARIATION knob 1..12 */
+    J6_P_PHR_GATE,        /* phrase gate scale 25..150 % (default 100) */
     /* globals (saved automatically, PS-3) */
     J6_P_CH, J6_P_SYNC, J6_P_THRU, J6_P_TXPC, J6_P_RXPC, J6_P_PCCH, J6_P_VELO, J6_P_TUNE10, J6_P_USBD,
     J6_P_ALNK, J6_P_CNTI,
@@ -840,10 +905,20 @@ enum {
     J6_P_KEY,             /* KEY transpose -12..12 */
     J6_P_HOLDE,           /* HoLd.E: 0 = OFF (entering step edit releases HOLD), 1 = KEEP (D1) */
     J6_P_CHDL,            /* cHd.L: 1 = On (shared chord notes keep sounding), 0 = OFF retrigger (D3) */
+    J6_P_VOICING,         /* J6_VOICE_* chord voicing mode */
+    J6_P_INVERSION,       /* chord inversion 0..3 */
+    J6_P_COMPASS,         /* harmonic next-chord LED & Chord Map guide: 1 = On, 0 = Off */
+    J6_P_CHORD_TX,        /* send live block chords on MIDI out: 0 = Off, 1 = On */
+    J6_P_MIDI_CHORD,      /* incoming MIDI notes trigger Chord Mode: 0 = Off, 1 = On */
+    J6_P_MIDI_CC,         /* bidirectional MIDI CC for K1..K4 knobs: 0 = Off, 1 = On */
     /* panel state (not saved, HD-4) */
     J6_P_OCT,             /* octave -3..3 */
     J6_P_HOLD,            /* HOLD latch 0/1 (outside step edit) */
     J6_P_CHORD,           /* CHORD mode 0/1 */
+    /* live Juno-60 Sound Designer + LFO params (mapped 1:1 to J6_SP_SAW..J6_SP_LFO_PITCH) */
+    J6_P_SAW, J6_P_PULSE, J6_P_PW, J6_P_SUB, J6_P_NOISE, J6_P_DECAY, J6_P_SUSTAIN, J6_P_ENV_AMT,
+    J6_P_KEY_TRACK, J6_P_DETUNE, J6_P_HPF, J6_P_CHORUS, J6_P_LFO_RATE, J6_P_LFO_PWM, J6_P_LFO_VCF,
+    J6_P_LFO_PITCH,
     J6_P_COUNT
 };
 
@@ -869,10 +944,12 @@ enum {
     J6_CMD_STEP_COPY,     /* SQ-40 */
     J6_CMD_STEP_PASTE,    /* SQ-41 */
     J6_CMD_STEP_INSERT,   /* SQ-42 */
+    J6_CMD_STEP_DELETE,   /* remove step and pull later steps left */
     J6_CMD_PATTERN_DUPL,  /* SQ-43 */
     J6_CMD_PATTERN_CLEAR, /* SQ-44 (after ENTER) */
     J6_CMD_PATTERN_INIT,  /* SQ-46 (after ENTER) */
     J6_CMD_PATTERN_COPY,  /* arg = destination pattern: SQ-45, saved to storage by j6_engine_poll() */
+    J6_CMD_UNDO,          /* swap current pattern with 1-level undo snapshot (acts as undo/redo) */
     J6_CMD_PANIC,         /* all notes off now, latch off, effects cleared */
     J6_CMD_COUNT
 };
@@ -918,6 +995,29 @@ void j6_engine_status(j6_status_t *st);
 const j6_pattern_t *j6_engine_pattern(uint32_t idx);   /* read-only view of a working copy (UI) */
 const j6_synth_t *j6_engine_synth(void);         /* read-only view of the engine's synth (j6_synth_state.h:
                                                     host tests, a voice meter); may be one block old */
+/* Chord helpers covering both built-in (0..99) and custom user chord sets (100..107). */
+uint32_t j6_engine_chord_raw(uint32_t set, uint32_t idx, uint8_t out[J6_CHORD_NOTES]);
+uint32_t j6_engine_chord_notes(uint32_t set, int32_t key, int32_t oct, int32_t key_tr,
+                               uint8_t out[J6_CHORD_NOTES], uint8_t *tag);
+void j6_engine_chord_label(uint32_t set, uint32_t idx, char out[12]);
+/* Store 1..4 notes into user chord set `uset` (0..7), key `idx` (0..11); marks user chords dirty. */
+int32_t j6_engine_user_chord_set(uint32_t uset, uint32_t idx, const uint8_t *notes, uint32_t n);
+/* Copy currently held notes (or last played chord) into user chord set `uset` slot `idx`. Returns count. */
+uint32_t j6_engine_capture_chord(uint32_t uset, uint32_t idx);
+/* Multi-pattern song chaining (up to J6_CHAIN_MAX entries, each repeating 1..16 loops). */
+#define J6_CHAIN_MAX 16u
+typedef struct {
+    uint8_t pat;                     /* 0..63 */
+    uint8_t reps;                    /* 1..16 loops before advancing */
+} j6_chain_step_t;
+uint32_t j6_engine_chain_len(void);
+uint32_t j6_engine_chain_pos(void);
+uint32_t j6_engine_chain_on(void);
+j6_chain_step_t j6_engine_chain_get(uint32_t idx);
+int32_t j6_engine_chain_add(uint32_t pat, uint32_t reps);
+void j6_engine_chain_pop(void);
+void j6_engine_chain_clear(void);
+void j6_engine_chain_enable(uint32_t on);
 /* main loop: deferred storage work (PATTERN_COPY, global settings once silent for 2 s), Active Sensing */
 void j6_engine_poll(void);
 /* PS-1 WRITE: the current pattern (all = 0) or every pattern (all = 1), and the global settings if they
@@ -927,6 +1027,13 @@ int32_t j6_engine_write(uint32_t all);
  * short mute even while notes sound (j6_engine_poll() only saves them once silent). 0 = saved / nothing to do */
 int32_t j6_engine_save_globals(void);
 void j6_engine_factory_reset(void);              /* PS-4: defaults everywhere, written to storage */
+/* PS-5 backup / restore: export or import one slot (0..63 = J6_PAT_BYTES, 64 = J6_GLOBAL_BYTES). */
+int32_t j6_engine_export_slot(uint32_t slot, uint8_t *out, uint32_t max_len);
+int32_t j6_engine_import_slot(uint32_t slot, const uint8_t *in, uint32_t len);
+/* SysEx protocol handler (body = bytes between F0 and F7, header 0x7D 'H' 'R').
+ * Writes complete F0..F7 reply into reply[0..reply_cap-1]; returns reply length (>0), 0 if not ours. */
+#define J6_SYSEX_MAX_REPLY 384u
+int32_t j6_sysex_handle(const uint8_t *body, uint32_t len, uint8_t *reply, uint32_t reply_cap);
 /* the next MIDI message to send (main loop: while (j6_engine_midi_out(&a, &b, &c)) midi_send(a, b, c));
  * real-time messages have d1 = d2 = 0. Returns 1 if a message was taken. */
 uint32_t j6_engine_midi_out(uint8_t *st, uint8_t *d1, uint8_t *d2);

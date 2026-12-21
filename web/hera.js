@@ -449,12 +449,36 @@ $('#prImport').onchange = async (e) => {
 };
 $('#prReset').onclick = () => { if (!confirm('Erase all 64 patterns and the settings in the browser?')) return; u8().fill(0xFF, E.web_store(), E.web_store() + E.web_store_len()); E.web_reload(); log('#prLog', 'Factory reset done.'); };
 
-// ---- MIDI ------------------------------------------------------------------------------------------
-let midi = null, midiOut = null;
+// ---- MIDI + FM-1 USB SysEx backup/restore -----------------------------------------------------------
+let midi = null, midiOut = null, midiInPort = null, sxWait = null;
 function midiSend(st, d1, d2) { if (midiOut) try { midiOut.send(st >= 0xF8 ? [st] : (st & 0xF0) === 0xC0 ? [st, d1] : [st, d1, d2]); } catch (e) {} }
+function pack7(raw) {
+  const out = []; let acc = 0, nb = 0;
+  for (let i = 0; i < raw.length; i++) { acc |= raw[i] << nb; nb += 8; while (nb >= 7) { out.push(acc & 0x7F); acc >>>= 7; nb -= 7; } }
+  if (nb) out.push(acc & 0x7F);
+  return out;
+}
+function unpack7(p7, maxLen) {
+  const out = new Uint8Array(maxLen); let acc = 0, nb = 0, o = 0;
+  for (let i = 0; i < p7.length; i++) { acc |= (p7[i] & 0x7F) << nb; nb += 7; while (nb >= 8 && o < maxLen) { out[o++] = acc & 0xFF; acc >>>= 8; nb -= 8; } }
+  return out.subarray(0, o);
+}
+function sxRpc(body, timeoutMs = 1500) {
+  return new Promise((resolve, reject) => {
+    if (!midiOut || !midiInPort) return reject(new Error('Connect both MIDI In and MIDI Out for your FM-1 first.'));
+    const timer = setTimeout(() => { sxWait = null; reject(new Error('FM-1 did not reply (timeout).')); }, timeoutMs);
+    sxWait = (data) => {
+      if (data.length >= 6 && data[0] === 0xF0 && data[1] === 0x7D && data[2] === 0x48 && data[3] === 0x52) {
+        clearTimeout(timer); sxWait = null; resolve(data);
+      }
+    };
+    midiOut.send([0xF0, 0x7D, 0x48, 0x52, ...body, 0xF7]);
+  });
+}
 async function connectMidi() {
   if (!navigator.requestMIDIAccess) { log('#midiLog', 'This browser has no Web MIDI: use Chrome or Edge.'); return; }
-  try { midi = await navigator.requestMIDIAccess(); } catch (e) { log('#midiLog', 'MIDI was not allowed: ' + e.message); return; }
+  try { midi = await navigator.requestMIDIAccess({ sysex: true }); }
+  catch (e) { try { midi = await navigator.requestMIDIAccess(); } catch (e2) { log('#midiLog', 'MIDI was not allowed: ' + e2.message); return; } }
   const fill = () => {
     const ins = $('#midiIn'), outs = $('#midiOut'), vi = ins.value, vo = outs.value;
     ins.length = 1; outs.length = 1;
@@ -466,15 +490,69 @@ async function connectMidi() {
   midi.onstatechange = fill;
   $('#midiIn').onchange = () => {
     midi.inputs.forEach((p) => { p.onmidimessage = null; });
-    const p = midi.inputs.get($('#midiIn').value);
-    if (p) p.onmidimessage = (m) => { const [a, b = 0, c = 0] = m.data; if (a !== 0xF0) H.midiIn(a, b, c); };
-    log('#midiLog', p ? `Playing from ${p.name}.` : 'No MIDI input.');
+    midiInPort = midi.inputs.get($('#midiIn').value) || null;
+    if (midiInPort) midiInPort.onmidimessage = (m) => {
+      const [a, b = 0, c = 0] = m.data;
+      if (a === 0xF0) { if (sxWait) sxWait(m.data); return; }
+      H.midiIn(a, b, c);
+    };
+    log('#midiLog', midiInPort ? `Playing from ${midiInPort.name}.` : 'No MIDI input.');
   };
   $('#midiOut').onchange = () => { midiOut = midi.outputs.get($('#midiOut').value) || null; log('#midiLog', midiOut ? `Sending to ${midiOut.name}.` : 'No MIDI output.'); };
-  log('#midiLog', 'MIDI connected: choose an input and an output.');
+  log('#midiLog', 'MIDI connected (SysEx enabled): choose your FM-1 input and output.');
   document.querySelector('.tab[data-pane=project]').click();
 }
 $('#midiBtn').onclick = connectMidi;
+$('#prPull').onclick = async () => {
+  try {
+    if (!midi) await connectMidi();
+    await sxRpc([0x01]);
+    const scratch = E.web_scratch();
+    for (let slot = 0; slot <= 64; slot++) {
+      log('#prLog', slot < 64 ? `Pulling pattern ${slot + 1} / 64 from FM-1...` : 'Pulling settings from FM-1...');
+      const halves = slot < 64 ? [0, 1] : [0];
+      const raw = new Uint8Array(slot < 64 ? 544 : 32);
+      for (const h of halves) {
+        const rep = await sxRpc([0x02, slot, h]);
+        const p7 = rep.subarray(7, rep.length - 2);
+        const chunk = unpack7(p7, slot < 64 ? 272 : 32);
+        raw.set(chunk, h * 272);
+      }
+      if (E.j6_engine_import_slot) {
+        const buf = new Uint8Array(wasm.instance.exports.memory.buffer, scratch, raw.length);
+        buf.set(raw);
+        E.j6_engine_import_slot(slot, scratch, raw.length);
+      }
+    }
+    log('#prLog', 'Pulled all 64 patterns and settings from FM-1.');
+  } catch (e) { log('#prLog', 'Pull failed: ' + e.message); }
+};
+$('#prPush').onclick = async () => {
+  try {
+    if (!midi) await connectMidi();
+    await sxRpc([0x01]);
+    const scratch = E.web_scratch();
+    for (let slot = 0; slot <= 64; slot++) {
+      log('#prLog', slot < 64 ? `Pushing pattern ${slot + 1} / 64 to FM-1...` : 'Pushing settings to FM-1...');
+      const rlen = slot < 64 ? 544 : 32;
+      if (!E.j6_engine_export_slot) throw new Error('Rebuild Workbench WASM to enable Push.');
+      E.j6_engine_export_slot(slot, scratch, rlen);
+      const raw = u8().slice(scratch, scratch + rlen);
+      const halves = slot < 64 ? [0, 1] : [0];
+      for (const h of halves) {
+        const part = raw.subarray(h * 272, Math.min(raw.length, (h + 1) * 272));
+        const p7 = pack7(part);
+        let chk = 0; for (const v of p7) chk ^= v;
+        const rep = await sxRpc([0x03, slot, h, ...p7, chk & 0x7F]);
+        if (rep[7] !== 0) throw new Error(`FM-1 rejected slot ${slot} half ${h}`);
+      }
+    }
+    log('#prLog', 'Saving on FM-1 flash...');
+    const fin = await sxRpc([0x04], 8000);
+    if (fin[5] !== 0) throw new Error('FM-1 flash write failed');
+    log('#prLog', 'Pushed and saved all 64 patterns and settings to FM-1.');
+  } catch (e) { log('#prLog', 'Push failed: ' + e.message); }
+};
 
 // ---- the controls reference --------------------------------------------------------------------------
 const REF = [

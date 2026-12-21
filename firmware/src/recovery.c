@@ -56,13 +56,21 @@ static void recovery_main(void)
     recovery_last = recovery_usb_last = fm1_ticks();
     recovery_fraction = fm1_ms = 0;
     /* No persist_boot or OTA cleanup: no flash write just for entering rescue. */
-    flash_ok = FL_FAR(fl_jedec_ram)() == 0x856014u;
+    flash_jedec = FL_FAR(fl_jedec_ram)();
+    flash_ok = (uint8_t)FL_JEDEC_OK(flash_jedec);
     lcd_init();
     lcd_fill(0, 0, 240, 240, C_BLACK);
     draw_text_box(0, 64, 240, &FONT_S, APP_NAME " USB RESCUE", C_WHITE, 1);
     draw_text_box(0, 96, 240, &FONT_S, "CONNECT USB", C_WHITE, 1);
-    draw_text_box(0, 124, 240, &FONT_S,
-                  flash_ok ? "OPEN THE INSTALLER" : "UNKNOWN FLASH", C_WHITE, 1);
+    if (flash_ok) {
+        draw_text_box(0, 124, 240, &FONT_S, "OPEN THE INSTALLER", C_WHITE, 1);
+    } else {
+        char id[24] = "FLASH 0x000000";
+        uint32_t k;
+        for (k = 0; k < 6u; k++)
+            id[8u + k] = "0123456789ABCDEF"[(flash_jedec >> (20u - 4u * k)) & 15u];
+        draw_text_box(0, 124, 240, &FONT_S, id, C_WHITE, 1);
+    }
     draw_text_box(0, 164, 240, &FONT_S, "AUDIO OFF", C_WHITE, 1);
     lcd_sync();
     usb_start();

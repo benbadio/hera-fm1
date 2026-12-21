@@ -43,7 +43,7 @@ static int32_t j6y_mulz23(int32_t a, int32_t b)
 /* x / 2 rounded toward zero (an allpass tail reaches exactly 0), without a division */
 static int32_t j6y_half(int32_t x) { return (x + (int32_t)((uint32_t)x >> 31)) >> 1; }
 
-static uint32_t j6y_ch_on(const j6_synth_t *s) { return (s->snd->flags & J6_SND_CHORUS) ? 1u : 0u; }
+static uint32_t j6y_ch_on(const j6_synth_t *s) { return (s->cur_snd.flags & J6_SND_CHORUS) ? 1u : 0u; }
 
 /* the targets the ramped levels move to: wet gains, and the input gates (Q15, on while the level is not 0) */
 static int32_t j6y_dly_lvl(const j6_synth_t *s) { return s->param[J6_SP_DLY_LEVEL] * J6Y_DLY_WET; }
@@ -74,7 +74,7 @@ static const int32_t j6y_ch_center[3] = {39603, 39603, 39514};
 static const int32_t j6y_ch_depth[3] = {20864, 20864, 2266};
 static uint32_t j6y_ch_mode(const j6_synth_t *s)
 {
-    uint32_t m = s->snd ? (s->snd->flags & J6_SND_CHMODE_MASK) >> J6_SND_CHMODE_SHIFT : 0u;
+    uint32_t m = (s->cur_snd.flags & J6_SND_CHMODE_MASK) >> J6_SND_CHMODE_SHIFT;
     return m > 2u ? 2u : m;
 }
 static void j6y_ch_taps(const j6_synth_t *s, const struct j6y_fx *f, int32_t *dl, int32_t *dr)

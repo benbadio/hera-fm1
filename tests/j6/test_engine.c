@@ -1914,6 +1914,359 @@ static void test_owner_decisions(void)
     apply();
 }
 
+static void test_voice_leading_engine(void)
+{
+    uint32_t from, n;
+    eng();
+    j6_engine_set(J6_P_CHORD, 1);
+    j6_engine_set(J6_P_VOICING, J6_VOICE_BASS);
+    j6_engine_set(J6_P_INVERSION, 1);
+    apply();
+    CHECK_EQ(j6_engine_get(J6_P_VOICING), J6_VOICE_BASS);
+    CHECK_EQ(j6_engine_get(J6_P_INVERSION), 1);
+    from = TLN;
+    key_tap(0);
+    n = notes_of(J6_SRC_CHORD, from);
+    CHECK(n >= 2u);
+    CHECK(tap_balanced());
+    /* Smooth voicing across two distant chords keeps notes balanced */
+    j6_engine_set(J6_P_VOICING, J6_VOICE_SMOOTH);
+    j6_engine_set(J6_P_INVERSION, 0);
+    apply();
+    from = TLN;
+    key_tap(0);
+    key_tap(11);
+    CHECK(notes_of(J6_SRC_CHORD, from) >= 4u);
+    CHECK(tap_balanced());
+}
+
+static uint8_t URS[66][J6_PAT_BYTES];
+static uint32_t URS_LEN[66];
+static int urs_read(void *ctx, uint32_t slot, uint8_t *buf, uint32_t len)
+{
+    (void)ctx;
+    if (slot >= 66u || URS_LEN[slot] != len) return -1;
+    memcpy(buf, URS[slot], len);
+    return 0;
+}
+static int urs_write(void *ctx, uint32_t slot, const uint8_t *buf, uint32_t len)
+{
+    (void)ctx;
+    if (slot >= 66u || len > J6_PAT_BYTES) return -1;
+    memcpy(URS[slot], buf, len);
+    URS_LEN[slot] = len;
+    return 0;
+}
+
+static void test_user_chord_sets(void)
+{
+    j6_store_t st = {urs_read, urs_write, NULL};
+    uint8_t custom[3] = {60, 63, 67}, out[4];
+    char lbl[12];
+    uint32_t from;
+    memset(URS_LEN, 0, sizeof URS_LEN);
+    j6_engine_set_tap(tap, NULL);
+    j6_engine_init(FX, J6_FX_MEM_LEN, &st);
+    TLN = 0;
+    CHECK_EQ(j6_engine_user_chord_set(0, 0, custom, 3), 0);
+    CHECK_EQ(j6_engine_chord_raw(J6_CHORD_SETS, 0, out), 3u);
+    CHECK_EQ(out[0], 60); CHECK_EQ(out[1], 63); CHECK_EQ(out[2], 67);
+    j6_engine_chord_label(J6_CHORD_SETS, 0, lbl);
+    CHECK_STR(lbl, "Cm");
+    /* Play user set 0 in chord mode */
+    j6_engine_set(J6_P_CHORD_SET, (int32_t)J6_CHORD_SETS);
+    j6_engine_set(J6_P_CHORD, 1);
+    apply();
+    from = TLN;
+    key_tap(0);
+    CHECK_EQ(notes_of(J6_SRC_CHORD, from), 3u);
+    CHECK_EQ(NT[0].note, 60); CHECK_EQ(NT[1].note, 63); CHECK_EQ(NT[2].note, 67);
+    CHECK(tap_balanced());
+    /* Persist across power cycle */
+    CHECK_EQ(j6_engine_write(0), 0);
+    CHECK_EQ(URS_LEN[J6_SLOT_USER_CHORDS], J6_UCHORD_BYTES);
+    j6_engine_init(FX, J6_FX_MEM_LEN, &st);
+    apply();
+    CHECK_EQ(j6_engine_chord_raw(J6_CHORD_SETS, 0, out), 3u);
+    CHECK_EQ(out[1], 63);
+    /* Capture held notes into user set 1, slot 2 */
+    j6_engine_set(J6_P_CHORD, 0);
+    apply();
+    j6_engine_key(0, 1); j6_engine_key(4, 1); j6_engine_key(7, 1);
+    apply();
+    CHECK_EQ(j6_engine_capture_chord(1, 2), 3u);
+    j6_engine_key(0, 0); j6_engine_key(4, 0); j6_engine_key(7, 0);
+    apply();
+    CHECK_EQ(j6_engine_chord_raw(J6_CHORD_SETS + 1u, 2, out), 3u);
+    CHECK_EQ(out[0], 60); CHECK_EQ(out[1], 64); CHECK_EQ(out[2], 67);
+}
+
+static void test_compass_setting(void)
+{
+    eng();
+    CHECK_EQ(j6_engine_get(J6_P_COMPASS), 1);
+    j6_engine_set(J6_P_COMPASS, 0);
+    apply();
+    CHECK_EQ(j6_engine_get(J6_P_COMPASS), 0);
+    j6_engine_set(J6_P_COMPASS, 1);
+    apply();
+    CHECK_EQ(j6_engine_get(J6_P_COMPASS), 1);
+}
+
+static void test_pattern_chain(void)
+{
+    j6_status_t st;
+    eng();
+    /* Set up patterns 0, 1, 2 with 2-step 1/4-beat loops (48 ticks each) */
+    j6_engine_set(J6_P_LAST, 2);
+    j6_engine_set(J6_P_BEAT, J6_BEAT_1_4);
+    j6_engine_cmd(J6_CMD_PATTERN_COPY, 1);
+    j6_engine_cmd(J6_CMD_PATTERN_COPY, 2);
+    apply();
+    /* Chain: A1 x 2 -> A2 x 1 -> A3 x 1 */
+    CHECK_EQ(j6_engine_chain_add(0, 2), 1);
+    CHECK_EQ(j6_engine_chain_add(1, 1), 2);
+    CHECK_EQ(j6_engine_chain_add(2, 1), 3);
+    CHECK_EQ(j6_engine_chain_on(), 1u);
+    CHECK_EQ(j6_engine_chain_len(), 3u);
+    j6_engine_cmd(J6_CMD_PLAY, 0);
+    apply();
+    j6_engine_status(&st);
+    CHECK_EQ(st.pattern, 0u);
+    /* After 1st loop (48 ticks): still on pattern 0 (rep 2 of 2) */
+    run_ticks(50);
+    j6_engine_status(&st);
+    CHECK_EQ(st.pattern, 0u);
+    /* After 2nd loop (+48 ticks): switched cleanly to pattern 1 */
+    run_ticks(48);
+    j6_engine_status(&st);
+    CHECK_EQ(st.pattern, 1u);
+    CHECK_EQ(j6_engine_chain_pos(), 1u);
+    /* After 3rd loop (+48 ticks): switched cleanly to pattern 2 */
+    run_ticks(48);
+    j6_engine_status(&st);
+    CHECK_EQ(st.pattern, 2u);
+    CHECK_EQ(j6_engine_chain_pos(), 2u);
+    /* After 4th loop (+48 ticks): wrapped back to pattern 0 */
+    run_ticks(48);
+    j6_engine_status(&st);
+    CHECK_EQ(st.pattern, 0u);
+    CHECK_EQ(j6_engine_chain_pos(), 0u);
+    j6_engine_cmd(J6_CMD_STOP, 0);
+    apply();
+    j6_engine_chain_pop();
+    CHECK_EQ(j6_engine_chain_len(), 2u);
+    j6_engine_chain_clear();
+    CHECK_EQ(j6_engine_chain_on(), 0u);
+    CHECK(tap_balanced());
+}
+
+static void test_sysex_backup_restore(void)
+{
+    uint8_t req[384], rep[J6_SYSEX_MAX_REPLY], h0[J6_SYSEX_MAX_REPLY], h1[J6_SYSEX_MAX_REPLY], g0[J6_SYSEX_MAX_REPLY];
+    int32_t rn, l0, l1, lg;
+    eng();
+    /* Ping */
+    req[0] = 0x7Du; req[1] = 'H'; req[2] = 'R'; req[3] = 0x01u;
+    rn = j6_sysex_handle(req, 4u, rep, sizeof rep);
+    CHECK(rn >= 10);
+    CHECK_EQ(rep[0], 0xF0u);
+    CHECK_EQ(rep[rn - 1], 0xF7u);
+    /* Non-HERA SysEx is ignored (0) */
+    req[0] = 0x22u;
+    CHECK_EQ(j6_sysex_handle(req, 4u, rep, sizeof rep), 0);
+    /* Edit pattern 0 and globals, pull both halves via SysEx GET */
+    j6_engine_set(J6_P_TEMPO10, 1425);
+    j6_engine_set(J6_P_VELO, 77);
+    apply();
+    req[0] = 0x7Du; req[1] = 'H'; req[2] = 'R'; req[3] = 0x02u; req[4] = 0u; req[5] = 0u;
+    l0 = j6_sysex_handle(req, 6u, h0, sizeof h0);
+    CHECK(l0 > 300);
+    req[5] = 1u;
+    l1 = j6_sysex_handle(req, 6u, h1, sizeof h1);
+    CHECK(l1 > 300);
+    req[4] = J6_SLOT_GLOBAL; req[5] = 0u;
+    lg = j6_sysex_handle(req, 6u, g0, sizeof g0);
+    CHECK(lg > 30);
+    /* Reset engine and push pattern 0 into pattern 5 + globals via SysEx PUT */
+    eng();
+    CHECK_EQ(j6_engine_pattern(5)->tempo10, J6_TEMPO10_DEF);
+    CHECK_EQ(j6_engine_get(J6_P_VELO), J6_VELO_DEF);
+    /* Build PUT half 0 for slot 5 */
+    req[0] = 0x7Du; req[1] = 'H'; req[2] = 'R'; req[3] = 0x03u; req[4] = 5u; req[5] = 0u;
+    memcpy(req + 6, h0 + 7, (size_t)(l0 - 8));
+    rn = j6_sysex_handle(req, (uint32_t)(6 + l0 - 8), rep, sizeof rep);
+    CHECK(rn > 0);
+    CHECK_EQ(rep[7], 0u);
+    /* Build PUT half 1 for slot 5 */
+    req[4] = 5u; req[5] = 1u;
+    memcpy(req + 6, h1 + 7, (size_t)(l1 - 8));
+    rn = j6_sysex_handle(req, (uint32_t)(6 + l1 - 8), rep, sizeof rep);
+    CHECK(rn > 0);
+    CHECK_EQ(rep[7], 0u);
+    CHECK_EQ(j6_engine_pattern(5)->tempo10, 1425u);
+    /* Build PUT globals */
+    req[4] = J6_SLOT_GLOBAL; req[5] = 0u;
+    memcpy(req + 6, g0 + 7, (size_t)(lg - 8));
+    rn = j6_sysex_handle(req, (uint32_t)(6 + lg - 8), rep, sizeof rep);
+    CHECK(rn > 0);
+    CHECK_EQ(rep[7], 0u);
+    CHECK_EQ(j6_engine_get(J6_P_VELO), 77);
+}
+
+static void test_phrase_studio_and_prob(void)
+{
+    uint32_t from, n;
+    eng();
+    j6_engine_set(J6_P_STYLE, J6_STYLE_EUCLID);
+    j6_engine_set(J6_P_VAR, 4);                            /* E(5,16) */
+    j6_engine_set(J6_P_STYLE_ON, 1);
+    j6_engine_set(J6_P_PHR_GATE, 60);
+    apply();
+    CHECK_EQ(j6_engine_get(J6_P_STYLE), (int32_t)J6_STYLE_EUCLID);
+    CHECK_EQ(j6_engine_get(J6_P_PHR_GATE), 60);
+    from = TLN;
+    j6_engine_key(0, 1);
+    run_ticks(J6_TICKS_BAR);
+    j6_engine_key(0, 0);
+    apply();
+    n = notes_of(J6_SRC_PHRASE_LIVE, from);
+    CHECK_EQ(n, 5u);
+    CHECK(tap_balanced());
+    /* Step probability helper */
+    {
+        j6_pattern_t pat;
+        j6_pattern_init(&pat);
+        CHECK_EQ(j6_step_prob_pct(&pat.step[0]), 100u);
+        j6_step_set_prob(&pat, 0, 50);
+        CHECK_EQ(j6_step_prob_pct(&pat.step[0]), 50u);
+        j6_step_set_prob(&pat, 0, 100);
+        CHECK_EQ(j6_step_prob_pct(&pat.step[0]), 100u);
+    }
+}
+
+static void test_sound_designer_engine(void)
+{
+    eng();
+    j6_engine_set(J6_P_CHORUS, 0);
+    j6_engine_set(J6_P_HPF, 3);
+    j6_engine_set(J6_P_LFO_RATE, 90);
+    j6_engine_set(J6_P_LFO_VCF, 64);
+    apply();
+    CHECK_EQ(j6_engine_get(J6_P_CHORUS), 0);
+    CHECK_EQ(j6_engine_get(J6_P_HPF), 3);
+    CHECK_EQ(j6_engine_get(J6_P_LFO_RATE), 90);
+    CHECK_EQ(j6_engine_get(J6_P_LFO_VCF), 64);
+}
+
+static void test_midi_chord_brain(void)
+{
+    uint32_t from;
+    uint8_t globals[J6_GLOBAL_BYTES];
+    int32_t global_len;
+    eng();
+    /* 1. Chord MIDI out transmits all block chord notes */
+    j6_engine_set(J6_P_CHORD, 1);
+    j6_engine_set(J6_P_CHORD_TX, 1);
+    apply();
+    MON = 0;
+    key_tap(0);                                            /* set 1 key C: 48 55 62 64 */
+    CHECK_EQ(mo_count(0x90, 48, 0), 1u);
+    CHECK_EQ(mo_count(0x90, 55, 0), 1u);
+    CHECK_EQ(mo_count(0x90, 62, 0), 1u);
+    CHECK_EQ(mo_count(0x90, 64, 0), 1u);
+    CHECK_EQ(mo_count(0x80, 48, 0), 1u);
+    CHECK(tap_balanced());
+    /* 2. External MIDI note triggers chord mode when MIDI_CHORD is on */
+    j6_engine_set(J6_P_MIDI_CHORD, 1);
+    apply();
+    from = TLN;
+    MON = 0;
+    j6_engine_midi_in(J6_PORT_USB, 0x90, 60, 90);
+    apply();
+    j6_engine_midi_in(J6_PORT_USB, 0x80, 60, 0);
+    apply();
+    CHECK_EQ(notes_of(J6_SRC_CHORD, from), 4u);
+    CHECK_EQ(mo_count(0x90, 48, 0), 1u);
+    CHECK(tap_balanced());
+    /* 3. Bidirectional Knob MIDI CC (no echo loop on receive) */
+    j6_engine_set(J6_P_MIDI_CC, 1);
+    apply();
+    MON = 0;
+    j6_engine_set(J6_P_KNOB0 + J6_KNOB_CUTOFF, 88);
+    apply();
+    CHECK_EQ(mo_count(0xB0, 74, 0), 1u);
+    MON = 0;
+    j6_engine_midi_in(J6_PORT_USB, 0xB0, 74, 42);
+    apply();
+    CHECK_EQ(j6_engine_get(J6_P_KNOB0 + J6_KNOB_CUTOFF), 42);
+    CHECK_EQ(mo_count(0xB0, 74, 0), 0u);                   /* no echo loop */
+    j6_engine_set(J6_P_VOICING, J6_VOICE_BASS);
+    j6_engine_set(J6_P_INVERSION, 3);
+    j6_engine_set(J6_P_COMPASS, 0);
+    apply();
+    global_len = j6_engine_export_slot(J6_SLOT_GLOBAL, globals, sizeof globals);
+    CHECK_EQ(global_len, J6_GLOBAL_BYTES);
+    CHECK_EQ((globals[16] & J6_OPT_VOICING_MASK) >> J6_OPT_VOICING_SHIFT, J6_VOICE_BASS);
+    CHECK_EQ((globals[16] & J6_OPT_INV_MASK) >> J6_OPT_INV_SHIFT, 3u);
+    CHECK_EQ(globals[16] & J6_OPT_COMPASS_OFF, J6_OPT_COMPASS_OFF);
+    CHECK_EQ(globals[17] & (J6_MIDI_OPT_CHORD_TX | J6_MIDI_OPT_MIDI_CHORD | J6_MIDI_OPT_MIDI_CC),
+             J6_MIDI_OPT_CHORD_TX | J6_MIDI_OPT_MIDI_CHORD | J6_MIDI_OPT_MIDI_CC);
+    j6_engine_set(J6_P_CHORD_TX, 0);
+    j6_engine_set(J6_P_MIDI_CHORD, 0);
+    j6_engine_set(J6_P_MIDI_CC, 0);
+    j6_engine_set(J6_P_VOICING, J6_VOICE_RAW);
+    j6_engine_set(J6_P_INVERSION, 0);
+    j6_engine_set(J6_P_COMPASS, 1);
+    apply();
+    CHECK_EQ(j6_engine_import_slot(J6_SLOT_GLOBAL, globals, (uint32_t)global_len), 0);
+    CHECK_EQ(j6_engine_get(J6_P_CHORD_TX), 1);
+    CHECK_EQ(j6_engine_get(J6_P_MIDI_CHORD), 1);
+    CHECK_EQ(j6_engine_get(J6_P_MIDI_CC), 1);
+    CHECK_EQ(j6_engine_get(J6_P_VOICING), J6_VOICE_BASS);
+    CHECK_EQ(j6_engine_get(J6_P_INVERSION), 3);
+    CHECK_EQ(j6_engine_get(J6_P_COMPASS), 0);
+}
+
+static void test_step_delete_and_undo(void)
+{
+    eng();
+    /* Enter notes on steps 0 and 1 */
+    j6_engine_cmd(J6_CMD_STEP_SELECT, 0);
+    apply();
+    key_tap(0);                                            /* C4 = 60 in step 0 */
+    j6_engine_cmd(J6_CMD_STEP_SELECT, 1);
+    apply();
+    key_tap(4);                                            /* E4 = 64 in step 1 */
+    CHECK_EQ(j6_engine_pattern(0)->step[0].note[0], 60u);
+    CHECK_EQ(j6_engine_pattern(0)->step[1].note[0], 64u);
+    CHECK_EQ(j6_engine_pattern(0)->last, 8u);
+    /* Delete step 0: step 1 shifts into step 0, last becomes 7 */
+    j6_engine_cmd(J6_CMD_STEP_SELECT, 0);
+    j6_engine_cmd(J6_CMD_STEP_DELETE, 0);
+    apply();
+    CHECK_EQ(j6_engine_pattern(0)->step[0].note[0], 64u);
+    CHECK_EQ(j6_engine_pattern(0)->last, 7u);
+    /* Undo restores step 0 = 60, step 1 = 64, last = 8 */
+    j6_engine_cmd(J6_CMD_UNDO, 0);
+    apply();
+    CHECK_EQ(j6_engine_pattern(0)->step[0].note[0], 60u);
+    CHECK_EQ(j6_engine_pattern(0)->step[1].note[0], 64u);
+    CHECK_EQ(j6_engine_pattern(0)->last, 8u);
+    /* Second Undo acts as Redo */
+    j6_engine_cmd(J6_CMD_UNDO, 0);
+    apply();
+    CHECK_EQ(j6_engine_pattern(0)->step[0].note[0], 64u);
+    CHECK_EQ(j6_engine_pattern(0)->last, 7u);
+    /* Clear pattern + Undo recovers everything */
+    j6_engine_cmd(J6_CMD_PATTERN_CLEAR, 0);
+    apply();
+    CHECK_EQ(j6_engine_pattern(0)->step[0].note[0], J6_NO_NOTE);
+    j6_engine_cmd(J6_CMD_UNDO, 0);
+    apply();
+    CHECK_EQ(j6_engine_pattern(0)->step[0].note[0], 64u);
+}
+
 int main(void)
 {
     RUN(test_chord_key_block_chord);
@@ -1944,5 +2297,14 @@ int main(void)
     RUN(test_pattern_change_mid_pattern);
     RUN(test_delay_sync_engine);
     RUN(test_voice_sharing_render);
+    RUN(test_voice_leading_engine);
+    RUN(test_user_chord_sets);
+    RUN(test_compass_setting);
+    RUN(test_pattern_chain);
+    RUN(test_sysex_backup_restore);
+    RUN(test_phrase_studio_and_prob);
+    RUN(test_sound_designer_engine);
+    RUN(test_midi_chord_brain);
+    RUN(test_step_delete_and_undo);
     return j6t_report("engine");
 }

@@ -390,7 +390,7 @@ static void test_defaults_and_setters(void)
     CHECK_EQ(P.style, 1);
     CHECK_EQ(P.var, 1);
     j6_phrase_set_style(&P, 12, 40);
-    CHECK_EQ(P.style, 9);
+    CHECK_EQ(P.style, J6_STYLES);
     CHECK_EQ(P.var, 12);
     j6_phrase_set_bank(&P, NULL);
     CHECK(P.bank == &j6_phrase_builtin);
@@ -1022,7 +1022,7 @@ static void test_builtin_sanity(void)
     CHECK_EQ(j6_phrase_list_flags(NULL, 6, 1, 0), 0);
     CHECK_EQ(j6_phrase_loop_ticks(NULL, 6, 1, 0), 0);
     CHECK_EQ(j6_phrase_loop_ticks(NULL, 0, 1, 1), 0);
-    CHECK_EQ(j6_phrase_loop_ticks(NULL, 10, 1, 1), 0);
+    CHECK_EQ(j6_phrase_loop_ticks(NULL, J6_STYLES + 1u, 1, 1), 0);
     CHECK_EQ(j6_phrase_loop_ticks(NULL, 6, 13, 1), 0);
 }
 
@@ -1721,6 +1721,34 @@ static void test_ram(void)
     CHECK(sizeof(j6_held_t) <= J6_RAM_HELD_MAX);
 }
 
+static void test_euclidean_and_gate(void)
+{
+    uint32_t v, k, i;
+    for (v = 1; v <= J6_VARS; v++) {
+        uint32_t mask = j6_phrase_euclid_mask(v), hits = j6_phrase_euclid_hits(v), cnt = 0;
+        for (i = 0; i < 16u; i++)
+            if (mask & (1u << i)) cnt++;
+        CHECK_EQ(cnt, hits);
+        CHECK(mask & 1u);                                  /* step 0 always anchors the bar */
+        ph_init(J6_STYLE_EUCLID, v);
+        ph_held(HN[3], 3);
+        ph_run(0, J6_TICKS_BAR);
+        CHECK_EQ(j6_phrase_loop_ticks(NULL, J6_STYLE_EUCLID, v, 3), J6_TICKS_BAR);
+        k = notes_in(NT, NT_MAX, 0, J6_TICKS_BAR * J6_SUB);
+        CHECK_EQ(k, hits * 3u);
+        ph_finish();
+    }
+    /* Gate scaling: 50% halves the gate length of style 3 quarter notes */
+    ph_init(3, 4);                                         /* quarter = 96 ticks -> j6_gate(96) = 86 */
+    j6_phrase_set_gate(&P, 50);
+    ph_held(HN[1], 1);
+    ph_run(0, 96);
+    k = notes_in(NT, NT_MAX, 0, 96u * J6_SUB);
+    CHECK_EQ(k, 1u);
+    CHECK_EQ(NT[0].off - NT[0].on, (j6_gate(96) * J6_SUB) / 2u);
+    ph_finish();
+}
+
 int main(void)
 {
     RUN(test_held_poly_last4);
@@ -1756,5 +1784,6 @@ int main(void)
     RUN(test_stop_and_restart);
     RUN(test_soak);
     RUN(test_ram);
+    RUN(test_euclidean_and_gate);
     return j6t_report("phrase");
 }

@@ -1182,6 +1182,72 @@ static void test_note_name(void)
     CHECK_EQ(bad, 0);
 }
 
+static void test_chord_voice(void)
+{
+    uint8_t o[4], ref[4];
+    uint32_t n;
+    /* raw + inv 0: unchanged */
+    o[0] = 60; o[1] = 64; o[2] = 67; o[3] = J6_NO_NOTE;
+    n = j6_chord_voice(o, 3, J6_VOICE_RAW, 0, NULL, 0);
+    CHECK_EQ(n, 3);
+    CHECK(tc_well_formed(o, n));
+    CHECK_EQ(o[0], 60); CHECK_EQ(o[1], 64); CHECK_EQ(o[2], 67);
+    /* 1st inversion: C4 -> C5 */
+    n = j6_chord_voice(o, 3, J6_VOICE_RAW, 1, NULL, 0);
+    CHECK_EQ(n, 3);
+    CHECK_EQ(o[0], 64); CHECK_EQ(o[1], 67); CHECK_EQ(o[2], 72);
+    /* Drop-2 on 4-note chord C4 E4 G4 B4 -> G3 C4 E4 B4 */
+    o[0] = 60; o[1] = 64; o[2] = 67; o[3] = 71;
+    n = j6_chord_voice(o, 4, J6_VOICE_DROP2, 0, NULL, 0);
+    CHECK_EQ(n, 4);
+    CHECK(tc_well_formed(o, n));
+    CHECK_EQ(o[0], 55); CHECK_EQ(o[1], 60); CHECK_EQ(o[2], 64); CHECK_EQ(o[3], 71);
+    /* Bass-8 drops lowest note an octave */
+    o[0] = 60; o[1] = 64; o[2] = 67; o[3] = J6_NO_NOTE;
+    n = j6_chord_voice(o, 3, J6_VOICE_BASS, 0, NULL, 0);
+    CHECK_EQ(n, 3);
+    CHECK_EQ(o[0], 48); CHECK_EQ(o[1], 64); CHECK_EQ(o[2], 67);
+    /* Smooth voice-leading keeps high G major (79,83,86) near C major ref (60,64,67) */
+    ref[0] = 60; ref[1] = 64; ref[2] = 67; ref[3] = J6_NO_NOTE;
+    o[0] = 79; o[1] = 83; o[2] = 86; o[3] = J6_NO_NOTE;
+    n = j6_chord_voice(o, 3, J6_VOICE_SMOOTH, 0, ref, 3);
+    CHECK_EQ(n, 3);
+    CHECK(tc_well_formed(o, n));
+    /* G4=67 retained, B3=59, D4=62 */
+    CHECK_EQ(o[0], 59); CHECK_EQ(o[1], 62); CHECK_EQ(o[2], 67);
+}
+
+static void test_next_genre(void)
+{
+    uint32_t s = 0, next, prev;
+    next = j6_chord_next_genre(s, 1);
+    CHECK(next < J6_CHORD_SETS);
+    CHECK(strcmp(j6_chord_genre(s), j6_chord_genre(next)) != 0);
+    prev = j6_chord_next_genre(next, -1);
+    CHECK_EQ(prev, 0u);
+    /* out-of-range wraps cleanly */
+    CHECK_EQ(j6_chord_next_genre(100, 1), 0u);
+    CHECK_EQ(j6_chord_next_genre(100, -1), 99u);
+}
+
+static void test_chord_suggest(void)
+{
+    uint32_t s, k, cnt, i;
+    uint16_t m;
+    for (s = 0; s < J6_CHORD_SETS; s++) {
+        for (k = 0; k < J6_CHORDS; k++) {
+            m = j6_chord_suggest(s, k, 3u);
+            CHECK_EQ(m & (1u << k), 0u);             /* never suggests the chord itself */
+            for (cnt = 0, i = 0; i < J6_CHORDS; i++)
+                if (m & (1u << i)) cnt++;
+            CHECK_EQ(cnt, 3u);
+        }
+    }
+    CHECK_EQ(j6_chord_suggest(100u, 0u, 3u), 0u);
+    CHECK_EQ(j6_chord_suggest(0u, 12u, 3u), 0u);
+    CHECK_EQ(j6_chord_suggest(0u, 0u, 0u), 0u);
+}
+
 int main(void)
 {
     RUN(test_table_shape);
@@ -1199,5 +1265,8 @@ int main(void)
     RUN(test_names);
     RUN(test_genres);
     RUN(test_note_name);
+    RUN(test_chord_voice);
+    RUN(test_next_genre);
+    RUN(test_chord_suggest);
     return j6t_report("chord");
 }
