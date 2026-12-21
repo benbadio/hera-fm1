@@ -439,7 +439,7 @@ static int32_t j6y_blep(uint32_t p, uint32_t rsh, uint32_t rcp)
 static void j6y_voice_chunk(j6_synth_t *s, struct j6y_voice *v, int32_t *mix)
 {
     const j6_sound_t *snd = &s->cur_snd;
-    int32_t env = v->env, amp0 = v->amp, amp1, ddiff, acc = 0, cut, g, gain_in, gsaw, gpul, gsub, gnz;
+    int32_t env = v->env, amp0 = v->amp, amp1, ddiff, acc = 0, cut, g, gsaw, gpul, gsub, gnz;
     uint32_t i, res = (uint32_t)s->param[J6_SP_RESO], idx, fr;
     uint32_t ph = v->ph, inc = v->inc, rcp = v->rcp, rsh = v->rsh;
     uint32_t ph2 = v->ph2, inc2 = v->inc2, rcp2 = v->rcp2, rsh2 = v->rsh2;

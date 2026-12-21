@@ -2162,6 +2162,8 @@ static void test_sound_designer_engine(void)
 static void test_midi_chord_brain(void)
 {
     uint32_t from;
+    uint8_t globals[J6_GLOBAL_BYTES];
+    int32_t global_len;
     eng();
     /* 1. Chord MIDI out transmits all block chord notes */
     j6_engine_set(J6_P_CHORD, 1);
@@ -2199,6 +2201,31 @@ static void test_midi_chord_brain(void)
     apply();
     CHECK_EQ(j6_engine_get(J6_P_KNOB0 + J6_KNOB_CUTOFF), 42);
     CHECK_EQ(mo_count(0xB0, 74, 0), 0u);                   /* no echo loop */
+    j6_engine_set(J6_P_VOICING, J6_VOICE_BASS);
+    j6_engine_set(J6_P_INVERSION, 3);
+    j6_engine_set(J6_P_COMPASS, 0);
+    apply();
+    global_len = j6_engine_export_slot(J6_SLOT_GLOBAL, globals, sizeof globals);
+    CHECK_EQ(global_len, J6_GLOBAL_BYTES);
+    CHECK_EQ((globals[16] & J6_OPT_VOICING_MASK) >> J6_OPT_VOICING_SHIFT, J6_VOICE_BASS);
+    CHECK_EQ((globals[16] & J6_OPT_INV_MASK) >> J6_OPT_INV_SHIFT, 3u);
+    CHECK_EQ(globals[16] & J6_OPT_COMPASS_OFF, J6_OPT_COMPASS_OFF);
+    CHECK_EQ(globals[17] & (J6_MIDI_OPT_CHORD_TX | J6_MIDI_OPT_MIDI_CHORD | J6_MIDI_OPT_MIDI_CC),
+             J6_MIDI_OPT_CHORD_TX | J6_MIDI_OPT_MIDI_CHORD | J6_MIDI_OPT_MIDI_CC);
+    j6_engine_set(J6_P_CHORD_TX, 0);
+    j6_engine_set(J6_P_MIDI_CHORD, 0);
+    j6_engine_set(J6_P_MIDI_CC, 0);
+    j6_engine_set(J6_P_VOICING, J6_VOICE_RAW);
+    j6_engine_set(J6_P_INVERSION, 0);
+    j6_engine_set(J6_P_COMPASS, 1);
+    apply();
+    CHECK_EQ(j6_engine_import_slot(J6_SLOT_GLOBAL, globals, (uint32_t)global_len), 0);
+    CHECK_EQ(j6_engine_get(J6_P_CHORD_TX), 1);
+    CHECK_EQ(j6_engine_get(J6_P_MIDI_CHORD), 1);
+    CHECK_EQ(j6_engine_get(J6_P_MIDI_CC), 1);
+    CHECK_EQ(j6_engine_get(J6_P_VOICING), J6_VOICE_BASS);
+    CHECK_EQ(j6_engine_get(J6_P_INVERSION), 3);
+    CHECK_EQ(j6_engine_get(J6_P_COMPASS), 0);
 }
 
 static void test_step_delete_and_undo(void)

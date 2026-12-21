@@ -600,8 +600,7 @@ typedef struct {
     int8_t key;                      /* KEY transpose -12..12 [ASSUMED global] */
     uint8_t pattern;                 /* pattern selected at power-off, 0..63 */
     uint8_t opts;                    /* J6_OPT_* owner options (docs/J6_DECISIONS.md) */
-    uint8_t midi_opts;               /* J6_MIDI_OPT_* MIDI options */
-} j6_global_t;                       /* 17 bytes */
+} j6_global_t;                       /* 16 bytes */
 #define J6_OPT_HOLD_KEEP 0x01u       /* HoLd.E = KEEP: entering step edit leaves the HOLD latch on (D1) */
 #define J6_OPT_CHORD_RETRIG 0x02u    /* cHd.L = OFF: a chord change retriggers shared notes too (D3) */
 #define J6_OPT_VOICING_SHIFT 2u      /* bits 2..3: J6_VOICE_* (0..3) */
