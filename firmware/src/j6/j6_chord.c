@@ -195,6 +195,26 @@ const char *j6_chord_genre(uint32_t set)
     return &j6c_genre_pool[j6c_genre_off[g]];
 }
 
+uint32_t j6_chord_next_genre(uint32_t set, int32_t dir)
+{
+    uint32_t cur, g, i, target;
+    if (set >= J6_CHORD_SETS) return dir >= 0 ? 0u : J6_CHORD_SETS - 1u;
+    g = j6c_genre_idx[set];
+    cur = set;
+    for (i = 0; i < J6_CHORD_SETS; i++) {
+        cur = dir >= 0 ? (cur + 1u) % J6_CHORD_SETS : (cur + J6_CHORD_SETS - 1u) % J6_CHORD_SETS;
+        if (j6c_genre_idx[cur] != g) {
+            target = j6c_genre_idx[cur];
+            if (dir < 0) {
+                /* land on the first set of the previous genre */
+                while (cur > 0u && j6c_genre_idx[cur - 1u] == target) cur--;
+            }
+            return cur;
+        }
+    }
+    return set;
+}
+
 /* C-1: C4 = 60, so 0 is C-1 and 127 is G9; "--" above 127 */
 void j6_note_name(uint32_t note, char buf[5])
 {

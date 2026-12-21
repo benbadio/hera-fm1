@@ -400,6 +400,16 @@ static uint32_t live_chord_idx(void)
     return st.last_chord == J6_NO_CHORD ? 0xFFu : j6_chord_tag_idx(st.last_chord);
 }
 
+static void h_chord_genre_str(char *b, uint32_t set)
+{
+    if (set < J6_CHORD_SETS) {
+        h_cat(b, j6_chord_genre(set));
+    } else {
+        char *p = h_cat(b, "User ");
+        h_num(p, (int32_t)(set - J6_CHORD_SETS + 1u));
+    }
+}
+
 static void body_play(void)
 {
     char b[40], *p;
@@ -407,16 +417,21 @@ static void body_play(void)
     const j6_pattern_t *pat = j6_engine_pattern(st.pattern);
     uint32_t ph = pat->phrase, style = j6_phr_style((uint8_t)ph), var = j6_phr_var((uint8_t)ph), y;
     if (st.chord) {
-        p = h_cat(b, "Chord set ");
-        p = h_num(p, (int32_t)set + 1);
-        p = h_cat(p, "  ");
-        h_cat(p, j6_chord_genre(set));
+        if (set >= J6_CHORD_SETS) {
+            p = h_cat(b, "User set U");
+            h_num(p, (int32_t)(set - J6_CHORD_SETS + 1u));
+        } else {
+            p = h_cat(b, "Chord set ");
+            p = h_num(p, (int32_t)set + 1);
+            p = h_cat(p, "  ");
+            h_cat(p, j6_chord_genre(set));
+        }
         h_text(10, 6, b, H_DIM, H_BG);
     } else {
         h_text(10, 6, "Notes (chord mode off)", H_DIM, H_BG);
     }
     /* the hero line: the chord (or note) last played */
-    if (st.chord && ci < 12u) h_cat(b, j6_chord_name(set, ci));
+    if (st.chord && ci < 12u) j6_engine_chord_label(set, ci, b);
     else if (st.last_note != J6_NO_NOTE) h_note(b, st.last_note);
     else h_cat(b, "Hera");
     h_text_c(120, 28, b, H_ACC, H_BG, 2u);
@@ -503,15 +518,22 @@ static void draw_scope(void)
 
 static void body_chords(void)
 {
-    char b[40], *p;
+    char b[40], g[20], *p;
     uint32_t set = (uint32_t)j6_engine_get(J6_P_CHORD_SET), k, ci = live_chord_idx();
-    p = h_cat(b, "Set ");
-    p = h_num(p, (int32_t)set + 1);
-    h_cat(p, " of 100");
+    if (set >= J6_CHORD_SETS) {
+        p = h_cat(b, "User set U");
+        h_num(p, (int32_t)(set - J6_CHORD_SETS + 1u));
+    } else {
+        p = h_cat(b, "Set ");
+        p = h_num(p, (int32_t)set + 1);
+        h_cat(p, " of 100");
+    }
     h_text(10, 4, b, H_ACC, H_BG);
-    h_text_r(230, 4, j6_chord_genre(set), H_TXT, H_BG);
-    if (!st.chord) h_text(10, 22, "CHORD is off: tap SEL to play these", H_DIM, H_BG);
-    else h_text(10, 22, "PRESETS knob: browse sets", H_DIM, H_BG);
+    h_chord_genre_str(g, set);
+    h_text_r(230, 4, g, H_TXT, H_BG);
+    if (set >= J6_CHORD_SETS) h_text(10, 22, "Hold notes + REC: capture", H_JORG, H_BG);
+    else if (!st.chord) h_text(10, 22, "CHORD off: tap SEL  +GLO:genre", H_DIM, H_BG);
+    else h_text(10, 22, "PRESETS: set  +GLO: genre", H_DIM, H_BG);
     /* the key map: two columns of six keys, laid out like a keyboard (black keys darker) */
     for (k = 0; k < 12u; k++) {
         int32_t col = (int32_t)(k / 6u), row = (int32_t)(k % 6u), x = 6 + col * 117, y = 44 + row * 22;
@@ -520,7 +542,7 @@ static void body_chords(void)
         cv_rect(x, y, 111, 20, bg);
         cv_rect(x, y, 30, 20, now ? H_ACC : black ? RGB(4, 4, 6) : H_CREAM);
         h_text_c(x + 15, y + 2, NOTE_NM[k], now ? H_BG : black ? H_TXT : H_BG, now ? H_ACC : black ? RGB(4, 4, 6) : H_CREAM, 1u);
-        h_cat(b, j6_chord_name(set, k));
+        j6_engine_chord_label(set, k, b);
         b[9] = 0;
         h_text(x + 36, y + 2, b, fg, bg);
     }
@@ -595,7 +617,7 @@ static void step_label(char *b, const j6_step_t *s, uint32_t set)
         if (s->note[i] != J6_NO_NOTE) n++;
     b[0] = 0;
     if (s->chord != J6_NO_CHORD && n) {
-        h_cat(b, j6_chord_name(set, j6_chord_tag_idx(s->chord)));
+        j6_engine_chord_label(set, j6_chord_tag_idx(s->chord), b);
         b[7] = 0;
     } else if (n) {
         char *p = h_cat(b, NOTE_NM[s->note[0] % 12u]);
@@ -624,8 +646,10 @@ static void body_seq(void)
         p = h_cat(b, "EDIT ");
         p = h_num(p, (int32_t)st.sel_step + 1);
         if (ss->chord != J6_NO_CHORD && ss->note[0] != J6_NO_NOTE) {
+            char lb[12];
+            j6_engine_chord_label(set, j6_chord_tag_idx(ss->chord), lb);
             p = h_cat(p, " ");
-            h_cat(p, j6_chord_name(set, j6_chord_tag_idx(ss->chord)));
+            h_cat(p, lb);
         }
         h_pill(236 - h_tw(b, 1u) - 10, 2, b, 1, H_ACC);
     }

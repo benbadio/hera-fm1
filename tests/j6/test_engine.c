@@ -1940,6 +1940,67 @@ static void test_voice_leading_engine(void)
     CHECK(tap_balanced());
 }
 
+static uint8_t URS[66][J6_PAT_BYTES];
+static uint32_t URS_LEN[66];
+static int urs_read(void *ctx, uint32_t slot, uint8_t *buf, uint32_t len)
+{
+    (void)ctx;
+    if (slot >= 66u || URS_LEN[slot] != len) return -1;
+    memcpy(buf, URS[slot], len);
+    return 0;
+}
+static int urs_write(void *ctx, uint32_t slot, const uint8_t *buf, uint32_t len)
+{
+    (void)ctx;
+    if (slot >= 66u || len > J6_PAT_BYTES) return -1;
+    memcpy(URS[slot], buf, len);
+    URS_LEN[slot] = len;
+    return 0;
+}
+
+static void test_user_chord_sets(void)
+{
+    j6_store_t st = {urs_read, urs_write, NULL};
+    uint8_t custom[3] = {60, 63, 67}, out[4];
+    char lbl[12];
+    uint32_t from;
+    memset(URS_LEN, 0, sizeof URS_LEN);
+    j6_engine_set_tap(tap, NULL);
+    j6_engine_init(FX, J6_FX_MEM_LEN, &st);
+    TLN = 0;
+    CHECK_EQ(j6_engine_user_chord_set(0, 0, custom, 3), 0);
+    CHECK_EQ(j6_engine_chord_raw(J6_CHORD_SETS, 0, out), 3u);
+    CHECK_EQ(out[0], 60); CHECK_EQ(out[1], 63); CHECK_EQ(out[2], 67);
+    j6_engine_chord_label(J6_CHORD_SETS, 0, lbl);
+    CHECK_STR(lbl, "Cm");
+    /* Play user set 0 in chord mode */
+    j6_engine_set(J6_P_CHORD_SET, (int32_t)J6_CHORD_SETS);
+    j6_engine_set(J6_P_CHORD, 1);
+    apply();
+    from = TLN;
+    key_tap(0);
+    CHECK_EQ(notes_of(J6_SRC_CHORD, from), 3u);
+    CHECK_EQ(NT[0].note, 60); CHECK_EQ(NT[1].note, 63); CHECK_EQ(NT[2].note, 67);
+    CHECK(tap_balanced());
+    /* Persist across power cycle */
+    CHECK_EQ(j6_engine_write(0), 0);
+    CHECK_EQ(URS_LEN[J6_SLOT_USER_CHORDS], J6_UCHORD_BYTES);
+    j6_engine_init(FX, J6_FX_MEM_LEN, &st);
+    apply();
+    CHECK_EQ(j6_engine_chord_raw(J6_CHORD_SETS, 0, out), 3u);
+    CHECK_EQ(out[1], 63);
+    /* Capture held notes into user set 1, slot 2 */
+    j6_engine_set(J6_P_CHORD, 0);
+    apply();
+    j6_engine_key(0, 1); j6_engine_key(4, 1); j6_engine_key(7, 1);
+    apply();
+    CHECK_EQ(j6_engine_capture_chord(1, 2), 3u);
+    j6_engine_key(0, 0); j6_engine_key(4, 0); j6_engine_key(7, 0);
+    apply();
+    CHECK_EQ(j6_engine_chord_raw(J6_CHORD_SETS + 1u, 2, out), 3u);
+    CHECK_EQ(out[0], 60); CHECK_EQ(out[1], 64); CHECK_EQ(out[2], 67);
+}
+
 int main(void)
 {
     RUN(test_chord_key_block_chord);
@@ -1971,5 +2032,6 @@ int main(void)
     RUN(test_delay_sync_engine);
     RUN(test_voice_sharing_render);
     RUN(test_voice_leading_engine);
+    RUN(test_user_chord_sets);
     return j6t_report("engine");
 }
