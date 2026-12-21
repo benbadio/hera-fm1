@@ -523,6 +523,23 @@ enum {
     J6_SP_DLY_SYNC,       /* d.Syn 0/1 */
     J6_SP_TEMPO10,        /* tempo for d.Syn, J6_TEMPO10_MIN..MAX */
     J6_SP_TUNE10,         /* tUnE J6_TUNE10_MIN..MAX (SD-8) */
+    /* Juno-60 Sound Designer + LFO parameters (live editable on top of the loaded sound) */
+    J6_SP_SAW,            /* 0..127 */
+    J6_SP_PULSE,          /* 0..127 */
+    J6_SP_PW,             /* 0..127 (64 = square) */
+    J6_SP_SUB,            /* 0..127 */
+    J6_SP_NOISE,          /* 0..127 */
+    J6_SP_DECAY,          /* 0..127 */
+    J6_SP_SUSTAIN,        /* 0..127 */
+    J6_SP_ENV_AMT,        /* 0..127 (64 = none) */
+    J6_SP_KEY_TRACK,      /* 0..127 */
+    J6_SP_DETUNE,         /* 0..127 */
+    J6_SP_HPF,            /* 0..3: flat, bass boost, HPF low, HPF high */
+    J6_SP_CHORUS,         /* 0..3: off, I, II, I+II */
+    J6_SP_LFO_RATE,       /* 0..127 (~0.1 .. 16 Hz) */
+    J6_SP_LFO_PWM,        /* 0..127 (LFO -> pulse width) */
+    J6_SP_LFO_VCF,        /* 0..127 (LFO -> filter cutoff) */
+    J6_SP_LFO_PITCH,      /* 0..127 (LFO -> pitch vibrato) */
     J6_SP_COUNT
 };
 
@@ -891,6 +908,10 @@ enum {
     J6_P_OCT,             /* octave -3..3 */
     J6_P_HOLD,            /* HOLD latch 0/1 (outside step edit) */
     J6_P_CHORD,           /* CHORD mode 0/1 */
+    /* live Juno-60 Sound Designer + LFO params (mapped 1:1 to J6_SP_SAW..J6_SP_LFO_PITCH) */
+    J6_P_SAW, J6_P_PULSE, J6_P_PW, J6_P_SUB, J6_P_NOISE, J6_P_DECAY, J6_P_SUSTAIN, J6_P_ENV_AMT,
+    J6_P_KEY_TRACK, J6_P_DETUNE, J6_P_HPF, J6_P_CHORUS, J6_P_LFO_RATE, J6_P_LFO_PWM, J6_P_LFO_VCF,
+    J6_P_LFO_PITCH,
     J6_P_COUNT
 };
 

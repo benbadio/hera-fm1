@@ -92,11 +92,14 @@ struct j6y_fx {
 struct j6_synth_s {
     struct j6y_voice v[J6_VOICES];
     struct j6y_fx fx;
-    const j6_sound_t *snd;               /* current preset */
+    const j6_sound_t *snd;               /* current preset pointer */
+    j6_sound_t cur_snd;                  /* live editable copy of the current sound */
     int32_t param[J6_SP_COUNT];          /* J6_SP_* values as set (clamped) */
     uint32_t tune_q16;                   /* tUnE factor (SD-8) */
     int32_t vol_q12, vol_cur_q12;        /* vOL gain target / now */
     uint32_t kill;                       /* j6_synth_kill: chunks left in the fade-out (0 = off) */
+    uint32_t lfo_ph;                     /* Juno LFO 32-bit phase (stepped per chunk) */
+    int32_t lfo_val;                     /* triangle wave -32768..32767 */
     int32_t g_saw, g_pulse, g_sub, g_noise;   /* oscillator mix of the sound, Q15, sum <= 1 */
     uint32_t pw_off;                     /* pulse: phase offset of the second saw (duty) */
     uint32_t det_q16;                    /* detuned saw: increment ratio, Q16 (0 = off) */

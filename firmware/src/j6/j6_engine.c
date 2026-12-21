@@ -215,6 +215,22 @@ static const j6_param_info_t j6e_params[J6_P_COUNT] = {
     {J6_OCT_MIN, J6_OCT_MAX, 0, 0, "Oct"},
     {0, 1, 0, 0, "HOLd"},
     {0, 1, 0, 0, "CHrd"},
+    {0, 127, 100, 0, "Saw"},
+    {0, 127, 60, 0, "Pul"},
+    {0, 127, 64, 0, "PW"},
+    {0, 127, 30, 0, "Sub"},
+    {0, 127, 0, 0, "Nze"},
+    {0, 127, 80, 0, "Dec"},
+    {0, 127, 100, 0, "Sus"},
+    {0, 127, 72, 0, "Env"},
+    {0, 127, 40, 0, "KTr"},
+    {0, 127, 20, 0, "Det"},
+    {0, 3, 0, 0, "HPF"},
+    {0, 3, 2, 0, "Chr"},
+    {0, 127, 48, 0, "L.Rt"},
+    {0, 127, 0, 0, "L.PW"},
+    {0, 127, 0, 0, "L.CF"},
+    {0, 127, 0, 0, "L.Pt"},
 };
 
 const j6_param_info_t *j6_param_info(uint32_t id)
@@ -1168,6 +1184,10 @@ static void j6e_set(uint32_t param, int32_t v)
         j6_synth_set(&j6e_synth, k, v);
         return;
     }
+    if (param >= J6_P_SAW && param <= J6_P_LFO_PITCH) {
+        j6_synth_set(&j6e_synth, J6_SP_SAW + (param - J6_P_SAW), v);
+        return;
+    }
     switch (param) {
     case J6_P_TEMPO10:
         if (rp->tempo10 != (uint16_t)v) j6_seq_edit(&j6e_seq, cur)->tempo10 = (uint16_t)v;
@@ -1339,6 +1359,8 @@ int32_t j6_engine_get(uint32_t param)
         uint32_t k = param - J6_P_KNOB0;
         return p->knob[k] != J6_KNOB_UNSET ? (int32_t)p->knob[k] : j6_synth_get(&j6e_synth, k);
     }
+    if (param >= J6_P_SAW && param <= J6_P_LFO_PITCH)
+        return j6_synth_get(&j6e_synth, J6_SP_SAW + (param - J6_P_SAW));
     switch (param) {
     case J6_P_TEMPO10: return p->tempo10;
     case J6_P_LAST: return p->last;
