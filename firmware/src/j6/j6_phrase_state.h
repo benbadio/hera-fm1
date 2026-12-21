@@ -23,8 +23,7 @@ struct j6_held_s {
 
 /* ---- phrase engine (j6_phrase.c) ---- */
 #define J6P_ACTIVE_MAX 16u           /* notes sounding at once (one entry per MIDI note) */
-#define J6P_VEV_MAX 12u              /* hits in the loop of an algorithmic style (style 5 v7-12 restarting
-                                        every bar: 6 x 2 - 1 = 11) */
+#define J6P_VEV_MAX 16u              /* hits in the loop of an algorithmic style (style 10 Euclidean: up to 16) */
 #define J6P_CYCLE_MAX 16u            /* arp cycle: UP&DOWN2 over 4 notes is 2 * 8 - 2 = 14 notes */
 
 struct j6p_active {                  /* one sounding note */
@@ -42,6 +41,7 @@ struct j6_phrase_s {
     uint8_t var;                     /* 1..12 */
     uint8_t vel;                     /* vELo */
     uint8_t avel;                    /* A.vLo */
+    uint8_t gate_pct;                /* gate length scale 25..150 %, default 100 */
     int8_t shuffle;                  /* -90..90: the value set last (j6_phrase_set_shuffle) */
     uint8_t n;                       /* notes in H */
     uint8_t held[J6_HELD_MAX];       /* H, ascending */

@@ -65,6 +65,23 @@ static const char j6p_s4[J6_VARS][5] = {"o___", "_o__", "__o_", "___o", "o~o_", 
 static const char j6p_s5[J6_VARS][5] = {"oo__", "o_o_", "o__o", "_oo_", "_o_o", "__oo",
                                         "o__",  "_o_",  "__o",  "oo_",  "o_o",  "_oo"};
 
+/* Style 10 (Euclidean) hit counts per variation 1..12 over 16 sixteenths */
+static const uint8_t j6p_euclid_k[J6_VARS] = {2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15};
+
+uint32_t j6_phrase_euclid_hits(uint32_t var)
+{
+    if (var < 1u) var = 1u;
+    if (var > J6_VARS) var = J6_VARS;
+    return j6p_euclid_k[var - 1u];
+}
+
+uint32_t j6_phrase_euclid_mask(uint32_t var)
+{
+    uint32_t k = j6_phrase_euclid_hits(var), i, m = 0;
+    for (i = 0; i < 16u; i++)
+        if ((i * k) % 16u < k) m |= 1u << i;
+    return m;
+}
 /* one note to start in this tick */
 struct j6p_hit {
     uint16_t gate;                    /* sub-ticks */
@@ -256,6 +273,11 @@ static void j6p_build_vev(j6_phrase_t *p)
             p->vloop = J6_TICKS_BAR;
             for (i = 0; i * len < J6_TICKS_BAR; i++) j6p_vev_string(p, s, i * len, J6_TICKS_BAR);
         }
+    } else if (p->style == J6_STYLE_EUCLID) {             /* Euclidean E(k, 16) over 1 bar (384 ticks) */
+        uint32_t mask = j6_phrase_euclid_mask(var);
+        p->vloop = J6_TICKS_BAR;
+        for (i = 0; i < 16u; i++)
+            if (mask & (1u << i)) j6p_vev_add(p, i * J6_TICKS_16TH, J6_TICKS_16TH);
     }
     for (i = 0; i < p->nvev; i++) p->vev[i].len = (uint16_t)(j6_gate(p->vev[i].len) * J6_SUB);   /* PH-7 */
 }
@@ -268,7 +290,7 @@ static uint32_t j6p_loop(const j6_phrase_t *p, const j6_pev_t **ev, uint32_t *lo
     const j6_phrase_bank_t *b = p->bank;
     const j6_plist_t *l;
     if (!p->n) return 0;
-    if (p->style < J6_TABLE_STYLE_FIRST) {
+    if (p->style < J6_TABLE_STYLE_FIRST || p->style == J6_STYLE_EUCLID) {
         if (!p->vloop || !p->nvev) return 0;
         *ev = p->vev;
         *loop = p->vloop;
@@ -323,6 +345,10 @@ static void j6p_hit_notes(j6_phrase_t *p, const j6_pev_t *e, uint32_t sub, uint3
                           struct j6p_hit *hit, uint32_t *nh)
 {
     uint32_t cat = j6p_cat(p), k;
+    if (p->gate_pct && p->gate_pct != 100u && !join) {
+        gate = gate * p->gate_pct / 100u;
+        if (!gate) gate = 1u;
+    }
     if (cat == J6_CAT_ARP) {
         if (!p->ncyc) return;
         k = p->arp_idx % p->ncyc;
@@ -480,6 +506,7 @@ void j6_phrase_init(j6_phrase_t *p, uint32_t src)
     p->var = 1;
     p->vel = J6_VELO_DEF;
     p->avel = J6_AVEL_DEF;
+    p->gate_pct = 100u;
     p->cfg_range2 = J6_CFG_ARP_RANGE2 ? 1u : 0u;
     p->cfg_s5_run_on = J6_CFG_S5_RUN_ON ? 1u : 0u;
     j6p_build_vev(p);
@@ -511,6 +538,11 @@ void j6_phrase_set_vel(j6_phrase_t *p, uint32_t vel, uint32_t accent_vel)
 void j6_phrase_set_shuffle(j6_phrase_t *p, int32_t shuffle)
 {
     p->shuffle = (int8_t)j6_clamp(shuffle, J6_SHUFFLE_MIN, J6_SHUFFLE_MAX);
+}
+
+void j6_phrase_set_gate(j6_phrase_t *p, uint32_t pct)
+{
+    p->gate_pct = (uint8_t)j6_clamp((int32_t)pct, 25, 150);
 }
 
 void j6_phrase_set_held(j6_phrase_t *p, const uint8_t *notes, uint32_t n, j6_evq_t *q)
@@ -625,6 +657,7 @@ uint32_t j6_phrase_loop_ticks(const j6_phrase_bank_t *bank, uint32_t style, uint
     if (style == 3u) return j6p_s3_len[var - 1u];
     if (style == 4u) return 96u;
     if (style == 5u) return var <= 6u ? 96u : J6_CFG_S5_RUN_ON ? 72u : J6_TICKS_BAR;
+    if (style == J6_STYLE_EUCLID) return J6_TICKS_BAR;
     if (!bank) bank = &j6_phrase_builtin;
     if (!bank->lists) return 0;
     return bank->lists[j6_plist_index(style, var, n)].loop;
@@ -632,7 +665,9 @@ uint32_t j6_phrase_loop_ticks(const j6_phrase_bank_t *bank, uint32_t style, uint
 
 uint32_t j6_phrase_list_flags(const j6_phrase_bank_t *bank, uint32_t style, uint32_t var, uint32_t n)
 {
-    if (style < J6_TABLE_STYLE_FIRST || style > J6_STYLES || var < 1u || var > J6_VARS || !n) return 0;
+    if (style < J6_TABLE_STYLE_FIRST || style >= J6_TABLE_STYLE_FIRST + J6_TABLE_STYLES || var < 1u ||
+        var > J6_VARS || !n)
+        return 0;
     if (n > J6_HELD_MAX) n = J6_HELD_MAX;
     if (!bank) bank = &j6_phrase_builtin;
     if (!bank->lists) return 0;

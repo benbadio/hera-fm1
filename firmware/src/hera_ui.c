@@ -200,6 +200,19 @@ static void ui_popup(const char *label, const char *value)
     ui.popup_until = fm1_ms + 1200u;
 }
 
+static const char *hera_style_name(uint32_t s)
+{
+    if (s == J6_STYLE_EUCLID) return "Euclidean";
+    return HERA_STYLE_NAME[s <= 9u ? s : 0];
+}
+static const char *hera_var_name(uint32_t s, uint32_t v)
+{
+    static const char *const EU[13] = {"", "E(2,16)", "E(3,16)", "E(4,16)", "E(5,16)", "E(6,16)", "E(7,16)",
+                                       "E(8,16)", "E(9,16)", "E(10,16)", "E(11,16)", "E(13,16)", "E(15,16)"};
+    if (s == J6_STYLE_EUCLID) return EU[v <= 12u ? v : 0];
+    return HERA_VAR_NAME[s <= 9u ? s : 0][v <= 12u ? v : 0];
+}
+
 /* ---- settings list (human-readable, grouped) ----------------------------------------------------- */
 typedef struct {
     int16_t id;                          /* J6_P_*, -1 for a group header, or HERA_ACT_* for an action */
@@ -219,6 +232,7 @@ static const hera_item_t SET_ITEMS[] = {
     {J6_P_VOL, "Pattern volume"},
     {J6_P_TRAN, "Transpose"},
     {J6_P_AVEL, "Accent velocity"},
+    {J6_P_PHR_GATE, "Phrase gate"},
     {J6_P_PCHG, "Pattern change"},
     {J6_P_DSYNC, "Delay tempo sync"},
     {-1, "KEYS AND CHORDS"},
@@ -262,6 +276,7 @@ static void h_value(char *b, uint32_t id, int32_t v)
         else h_cat(h_num(b, v - J6_BEAT_1 + 1), v == J6_BEAT_1 ? " beat" : " beats");
         return;
     case J6_P_SHUFFLE: h_cat(h_signed(b, v), v ? "%" : ""); return;
+    case J6_P_PHR_GATE: h_cat(h_num(b, v), "%"); return;
     case J6_P_TRAN: case J6_P_KEY: case J6_P_OCT: h_signed(b, v); return;
     case J6_P_PCHG: if (v == 0) h_cat(b, "Next step"); else h_cat(h_cat(h_num(b, v), v == 1 ? " beat" : " beats"), ""); return;
     case J6_P_DSYNC: case J6_P_THRU: case J6_P_TXPC: case J6_P_RXPC: case J6_P_CHDL: case J6_P_COMPASS:
@@ -296,6 +311,7 @@ static int32_t set_step(uint32_t id, uint32_t glo)   /* one detent; GLO: fine te
     case J6_P_VELO:
     case J6_P_TUNE10:
     case J6_P_USBD: return glo ? 10 : 1;
+    case J6_P_PHR_GATE: return 5;
     default: return 1;
     }
 }
@@ -450,9 +466,9 @@ static void body_play(void)
     h_cat(p, j6_sounds[pat->sound % J6_SOUNDS].name);
     h_text(10, (int32_t)y, b, H_TXT, H_BG);
     y += 22;
-    p = h_cat(b, HERA_STYLE_NAME[style <= 9u ? style : 0]);
+    p = h_cat(b, hera_style_name(style));
     p = h_cat(p, " / ");
-    h_cat(p, HERA_VAR_NAME[style <= 9u ? style : 0][var <= 12u ? var : 0]);
+    h_cat(p, hera_var_name(style, var));
     b[28] = 0;
     h_text(10, (int32_t)y, b, st.style_on ? H_TXT : H_DIM, H_BG);
     y += 24;
@@ -575,19 +591,20 @@ static void body_phrase(void)
     const j6_pattern_t *pat = j6_engine_pattern(st.pattern);
     uint32_t ph = st.sel_step != J6_NONE ? pat->step[st.sel_step].phrase : pat->phrase;
     uint32_t style = j6_phr_style((uint8_t)ph), var = j6_phr_var((uint8_t)ph);
-    if (style < 1u || style > 9u) style = 1;
-    if (var < 1u || var > 12u) var = 1;
+    uint32_t gp = (uint32_t)j6_engine_get(J6_P_PHR_GATE);
+    if (style < 1u || style > J6_STYLES) style = 1;
+    if (var < 1u || var > J6_VARS) var = 1;
     p = h_cat(b, "Style ");
     p = h_num(p, (int32_t)style);
-    p = h_cat(p, " / Variation ");
+    p = h_cat(p, " / Var ");
     h_num(p, (int32_t)var);
     h_text(10, 4, b, H_DIM, H_BG);
     h_pill(186, 2, st.style_on ? "ON" : "OFF", st.style_on, H_JORG);
-    h_text_c(120, 26, HERA_STYLE_NAME[style], H_ACC, H_BG, 2u);
-    h_text_c(120, 64, HERA_VAR_NAME[style][var], H_TXT, H_BG, 1u);
-    /* a piano-roll preview of the J-6 table (styles 6..9: the captured loops, 3 held notes) */
+    h_text_c(120, 26, hera_style_name(style), H_ACC, H_BG, 2u);
+    h_text_c(120, 64, hera_var_name(style, var), H_TXT, H_BG, 1u);
+    /* piano-roll / rhythm visualization for ALL styles 1..10 */
     cv_rect(8, 86, 224, 70, H_PANEL);
-    if (style >= 6u) {
+    if (style >= 6u && style <= 9u) {
         const j6_plist_t *l = &j6_phrase_builtin.lists[j6_plist_index(style, var, 3u)];
         uint32_t i, loop = l->loop ? l->loop : 384u, beats = loop / 96u;
         for (i = 1; i < beats; i++) cv_rect(8 + (int32_t)(i * 224u / beats), 86, 1, 70, H_PANEL2);
@@ -602,16 +619,75 @@ static void body_phrase(void)
         }
         if (beats) {
             p = h_num(b, (int32_t)beats);
-            h_cat(p, "-beat loop");
+            p = h_cat(p, "-beat");
         } else {
-            h_cat(b, "<1-beat loop");
+            p = h_cat(b, "<1-beat");
         }
+        p = h_cat(p, " Gate ");
+        h_cat(h_num(p, (int32_t)gp), "%");
         h_text(10, 160, b, H_DIM, H_BG);
-        cv_rect(160, 164, 10, 8, H_JORG);
+        cv_rect(168, 164, 10, 8, H_JORG);
         h_text_r(230, 160, "accent", H_DIM, H_BG);
+    } else if (style <= 2u) {
+        /* Arpeggio contour visualization (1-oct or 2-oct, straight or triplet) */
+        static const uint8_t pat_up[6] = {0, 1, 2, 3, 4, 5};
+        static const uint8_t pat_ud[6] = {0, 2, 4, 5, 3, 1};
+        static const uint8_t pat_dn[6] = {5, 4, 3, 2, 1, 0};
+        uint32_t ord = (var - 1u) % 6u, steps = style == 1u ? 8u : 12u, i;
+        uint32_t r2 = ord >= 3u;
+        for (i = 1; i < 4u; i++) cv_rect(8 + (int32_t)(i * 56u), 86, 1, 70, H_PANEL2);
+        for (i = 0; i < steps; i++) {
+            uint32_t idx = i % 6u;
+            uint32_t h = (ord == 0u || ord == 5u) ? pat_up[idx] : (ord == 2u || ord == 3u) ? pat_dn[idx] : pat_ud[idx];
+            if (!r2) h = (h * 3u) / 5u + 1u;
+            int32_t x = 10 + (int32_t)(i * 220u / steps), y = 142 - (int32_t)(h * 9u);
+            int32_t w = (int32_t)(220u / steps) - 3;
+            if (w < 4) w = 4;
+            cv_rect(x, y, w, 10, r2 && h >= 3u ? H_ACC : H_TXT);
+        }
+        p = h_cat(b, var > 6u ? "Triplet  Gate " : "Straight  Gate ");
+        h_cat(h_num(p, (int32_t)gp), "%");
+        h_text(10, 160, b, H_DIM, H_BG);
+    } else if (style == 3u) {
+        /* Note-value chord blocks */
+        uint32_t divs = var <= 6u ? (1u << (var > 2u ? var - 2u : 0u)) : 3u, i;
+        if (divs > 16u) divs = 16u;
+        for (i = 0; i < divs; i++) {
+            int32_t x = 10 + (int32_t)(i * 220u / divs), w = (int32_t)(220u / divs) - 3;
+            if (w < 3) w = 3;
+            cv_rect(x, 102, w, 38, H_ACC);
+        }
+        p = h_cat(b, "Block chord  Gate ");
+        h_cat(h_num(p, (int32_t)gp), "%");
+        h_text(10, 160, b, H_DIM, H_BG);
+    } else if (style == 4u || style == 5u) {
+        /* 16th rhythm string repeated across 1 bar */
+        const char *rs = HERA_VAR_NAME[style][var];
+        uint32_t slen = (style == 5u && var > 6u) ? 3u : 4u, i;
+        for (i = 1; i < 4u; i++) cv_rect(8 + (int32_t)(i * 56u), 86, 1, 70, H_PANEL2);
+        for (i = 0; i < 16u; i++) {
+            char ch = rs[i % slen];
+            int32_t x = 10 + (int32_t)i * 14;
+            if (ch == 'o') cv_rect(x, 100, 11, 42, H_JORG);
+            else if (ch == '~') cv_rect(x - 3, 106, 14, 30, H_ACC);
+            else cv_rect(x + 3, 134, 5, 4, H_PANEL2);
+        }
+        p = h_cat(b, slen == 3u ? "3/16 sync  Gate " : "16th beat  Gate ");
+        h_cat(h_num(p, (int32_t)gp), "%");
+        h_text(10, 160, b, H_DIM, H_BG);
     } else {
-        h_text_c(120, 112, "Arpeggio / rhythm style", H_DIM, H_PANEL, 1u);
-        h_text(10, 160, "Hold keys to hear it", H_DIM, H_BG);
+        /* Style 10: Euclidean 16-step pulse timeline */
+        uint32_t mask = j6_phrase_euclid_mask(var), i;
+        for (i = 1; i < 4u; i++) cv_rect(8 + (int32_t)(i * 56u), 86, 1, 70, H_PANEL2);
+        for (i = 0; i < 16u; i++) {
+            int32_t x = 10 + (int32_t)i * 14;
+            if (mask & (1u << i)) cv_rect(x, 98, 11, 46, (i % 4u == 0u) ? H_JORG : H_ACC);
+            else cv_rect(x + 3, 134, 5, 4, H_PANEL2);
+        }
+        p = h_num(b, (int32_t)j6_phrase_euclid_hits(var));
+        p = h_cat(p, " hits/16  Gate ");
+        h_cat(h_num(p, (int32_t)gp), "%");
+        h_text(10, 160, b, H_DIM, H_BG);
     }
 }
 static uint32_t key_phrase(void)
@@ -621,6 +697,7 @@ static uint32_t key_phrase(void)
     h = h_mix(h, pat->phrase);
     h = h_mix(h, st.sel_step);
     if (st.sel_step != J6_NONE) h = h_mix(h, pat->step[st.sel_step].phrase);
+    h = h_mix(h, (uint32_t)j6_engine_get(J6_P_PHR_GATE));
     return h_mix(h, st.style_on);
 }
 
@@ -698,11 +775,12 @@ static void body_seq(void)
         }
         if (sp->flags & J6_STF_TIE) cv_rect(x - 2, y + 44, 8, 3, sel ? H_BG : H_ACC);
         if (j6_phr_on(sp->phrase)) cv_rect(x + 11, y + 50, 6, 4, H_JORG);
+        if (sp->spare >= 1u && sp->spare <= 9u) cv_rect(x + 22, y + 4, 4, 4, H_OK);
     }
     if (st.sel_step != J6_NONE) {
         if (ui.glo) {
-            h_text(4, 150, "GLO + F3 copy   G3 paste", H_ACC, H_BG);
-            h_text(4, 164, "A3 insert  B3 clear  C4 x2", H_ACC, H_BG);
+            h_text(4, 150, "GLO+ F3 cp G3 pst A3 ins B3 clr", H_ACC, H_BG);
+            h_text(4, 164, "C4:x2  D4:prob (step chance)", H_ACC, H_BG);
         } else {
             h_text(4, 150, "Keys add notes   SEQ: done", H_DIM, H_BG);
             h_text(4, 164, "ENV: tie   PRESETS: move", H_DIM, H_BG);

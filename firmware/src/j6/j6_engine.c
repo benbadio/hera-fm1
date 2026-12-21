@@ -116,6 +116,7 @@ struct j6e_state {
     uint8_t chord;                   /* CHORD mode */
     uint8_t sel;                     /* step edit selection, J6_NONE */
     uint8_t kstyle, kvar;            /* STYLE / VARIATION knob positions */
+    uint8_t phr_gate;                /* live/seq phrase gate scale 25..150 % */
     uint8_t last_note, last_chord;
     uint8_t booting;
 
@@ -192,6 +193,7 @@ static const j6_param_info_t j6e_params[J6_P_COUNT] = {
     {0, 1, 0, 1, "StyL"},
     {1, (int16_t)J6_STYLES, 1, 1, "StyLE"},
     {1, (int16_t)J6_VARS, 1, 1, "vAr"},
+    {25, 150, 100, 0, "Gate"},
     {1, 16, 1, 0, "CH"},
     {J6_SYNC_AUTO, J6_SYNC_USB, J6_SYNC_AUTO, 0, "SYnC"},
     {0, 1, 0, 0, "thrv"},
@@ -1217,6 +1219,11 @@ static void j6e_set(uint32_t param, int32_t v)
     case J6_P_VAR:
         j6e_set_phrase_ctl(param, v);
         break;
+    case J6_P_PHR_GATE:
+        j6e_s.phr_gate = (uint8_t)v;
+        j6_phrase_set_gate(&j6e_plive, (uint32_t)v);
+        j6_phrase_set_gate(&j6e_pseq, (uint32_t)v);
+        break;
     case J6_P_CH:                            /* sounding notes end on the channel they began on */
         if ((uint8_t)v != j6e_s.g.ch) j6e_out_all_off();
         j6e_s.g.ch = (uint8_t)v;
@@ -1352,6 +1359,7 @@ int32_t j6_engine_get(uint32_t param)
         if (j6e_step_edit() && j6_phr_on(p->step[j6e_s.sel].phrase)) ph = p->step[j6e_s.sel].phrase;
         return (int32_t)(param == J6_P_STYLE ? j6_phr_style(ph) : j6_phr_var(ph));
     }
+    case J6_P_PHR_GATE: return j6e_s.phr_gate ? j6e_s.phr_gate : 100;
     case J6_P_CH: return j6e_s.g.ch;
     case J6_P_SYNC: return j6e_s.g.sync;
     case J6_P_THRU: return j6e_s.g.thru;
@@ -1752,6 +1760,7 @@ static void j6e_setup(int16_t *fx_mem, uint32_t fx_len, uint32_t load, uint32_t 
     j6_synth_init(&j6e_synth, fx_mem, fx_len);
     j6e_s.live_style = 1;
     j6e_s.live_var = 1;
+    j6e_s.phr_gate = 100;
     j6_phrase_set_style(&j6e_plive, 1, 1);
 
     j6e_global_defaults(&j6e_s.g);

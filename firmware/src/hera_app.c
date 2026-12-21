@@ -345,12 +345,12 @@ static void encoders(const j6_status_t *s)
     if ((d = fm1_enc_take(ENC_SELECT)) != 0) {
         int32_t v = clampi(j6_engine_get(J6_P_STYLE) + d, 1, (int32_t)J6_STYLES);
         j6_engine_set(J6_P_STYLE, v);
-        ui_popup("Style", HERA_STYLE_NAME[v]);
+        ui_popup("Style", hera_style_name((uint32_t)v));
     }
     if ((d = fm1_enc_take(ENC_ALGORITHM)) != 0) {
         int32_t sty = j6_engine_get(J6_P_STYLE), v = clampi(j6_engine_get(J6_P_VAR) + d, 1, (int32_t)J6_VARS);
         j6_engine_set(J6_P_VAR, v);
-        ui_popup("Variation", HERA_VAR_NAME[sty >= 1 && sty <= 9 ? sty : 1][v]);
+        ui_popup("Variation", hera_var_name((uint32_t)(sty >= 1 && sty <= (int32_t)J6_STYLES ? sty : 1), (uint32_t)v));
     }
     if ((d = fm1_enc_take(ENC_PRESETS)) != 0) enc_presets(d, s);
 }
@@ -368,6 +368,15 @@ static uint32_t page_key(uint32_t key, const j6_status_t *s)
             if (w >= 0 && w < 5) {
                 j6_engine_cmd(TOOL[w], 0);
                 ui_popup(TN[w], "");
+            } else if (w == 5) {
+                /* GLO + D4: cycle selected step play probability 100 -> 70 -> 50 -> 30 -> 100 % */
+                const j6_pattern_t *pat = j6_engine_pattern(s->pattern);
+                uint32_t curp = j6_step_prob_pct(&pat->step[s->sel_step]);
+                uint32_t nxt = curp >= 100u ? 70u : curp >= 70u ? 50u : curp >= 50u ? 30u : 100u;
+                char pb[12];
+                j6_step_set_prob((j6_pattern_t *)pat, s->sel_step, nxt);
+                h_cat(h_num(pb, (int32_t)nxt), "%");
+                ui_popup("Step prob", pb);
             }
             return 1;
         }
@@ -741,8 +750,8 @@ const j6_status_t *web_status(void)
     j6_engine_status(&web_st);
     return &web_st;
 }
-const char *web_style_name(uint32_t s) { return HERA_STYLE_NAME[s <= 9u ? s : 0]; }
-const char *web_var_name(uint32_t s, uint32_t v) { return HERA_VAR_NAME[s <= 9u ? s : 0][v <= 12u ? v : 0]; }
+const char *web_style_name(uint32_t s) { return hera_style_name(s); }
+const char *web_var_name(uint32_t s, uint32_t v) { return hera_var_name(s, v); }
 const char *web_sound_name(uint32_t i) { return j6_sounds[i % J6_SOUNDS].name; }
 const char *web_param_label(uint32_t id)         /* the settings page's words, "" if not listed there */
 {

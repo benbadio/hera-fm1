@@ -157,6 +157,16 @@ static void j6s_plain_open(j6_seq_t *s, j6_evq_t *q, uint32_t now16, uint32_t x,
 /* The window action of the boundary of step st: open, continue or close (SQ-22). ph is the effective
  * phrase (SQ-26), inh = 1 when it is the inherited pattern phrase. The phrase side (HELD) happens at sub xh
  * of the tick at now16; the STYLE OFF notes start xp sub-ticks after now16 (xp >= 16: parked). */
+static uint32_t j6s_rand(j6_seq_t *s)
+{
+    uint32_t x = s->rng ? s->rng : 0x6D2B79F5u;
+    x ^= x << 13;
+    x ^= x >> 17;
+    x ^= x << 5;
+    s->rng = x;
+    return x;
+}
+
 static void j6s_window(j6_seq_t *s, j6_evq_t *q, const j6_pattern_t *p, uint32_t st, uint32_t ph,
                        uint32_t inh, uint32_t now16, uint32_t xh, uint32_t xp)
 {
@@ -164,6 +174,16 @@ static void j6s_window(j6_seq_t *s, j6_evq_t *q, const j6_pattern_t *p, uint32_t
     uint32_t i;
     j6_pattern_window_at(p, st, &w);
     if (w.n && w.step == st) {
+        if (p->step[st].spare >= 1u && p->step[st].spare <= 9u && (j6s_rand(s) % 10u) >= p->step[st].spare) {
+            s->wstep = J6_NONE;
+            s->wplain_inh = 0;
+            s->park_n = 0;
+            if (s->win.n) {
+                j6s_win_none(s);
+                j6s_push(q, J6_EV_HELD, xh, 0, 0, 0);
+            }
+            return;
+        }
         s->wstep = (uint8_t)st;
         s->park_n = 0;
         s->wplain_inh = 0;
@@ -315,6 +335,7 @@ void j6_seq_init(j6_seq_t *s)
     s->cfg_wrap_keeps = J6_CFG_WRAP_KEEPS_PHRASE ? 1u : 0u;
     s->cfg_rec_nearest = J6_CFG_REC_NEAREST ? 1u : 0u;
     s->cfg_plain_legato = J6_CFG_PLAIN_LEGATO ? 1u : 0u;
+    s->rng = 0x6D2B79F5u;
     j6s_reset_run(s);
 }
 
