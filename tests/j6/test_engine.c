@@ -1914,6 +1914,32 @@ static void test_owner_decisions(void)
     apply();
 }
 
+static void test_voice_leading_engine(void)
+{
+    uint32_t from, n;
+    eng();
+    j6_engine_set(J6_P_CHORD, 1);
+    j6_engine_set(J6_P_VOICING, J6_VOICE_BASS);
+    j6_engine_set(J6_P_INVERSION, 1);
+    apply();
+    CHECK_EQ(j6_engine_get(J6_P_VOICING), J6_VOICE_BASS);
+    CHECK_EQ(j6_engine_get(J6_P_INVERSION), 1);
+    from = TLN;
+    key_tap(0);
+    n = notes_of(J6_SRC_CHORD, from);
+    CHECK(n >= 2u);
+    CHECK(tap_balanced());
+    /* Smooth voicing across two distant chords keeps notes balanced */
+    j6_engine_set(J6_P_VOICING, J6_VOICE_SMOOTH);
+    j6_engine_set(J6_P_INVERSION, 0);
+    apply();
+    from = TLN;
+    key_tap(0);
+    key_tap(11);
+    CHECK(notes_of(J6_SRC_CHORD, from) >= 4u);
+    CHECK(tap_balanced());
+}
+
 int main(void)
 {
     RUN(test_chord_key_block_chord);
@@ -1944,5 +1970,6 @@ int main(void)
     RUN(test_pattern_change_mid_pattern);
     RUN(test_delay_sync_engine);
     RUN(test_voice_sharing_render);
+    RUN(test_voice_leading_engine);
     return j6t_report("engine");
 }

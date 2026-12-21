@@ -407,8 +407,14 @@ static void buttons(const j6_status_t *s)
         }
     }
     if ((rel & BTN(BTN_ARP)) && !(btn_long & BTN(BTN_ARP))) {
-        j6_engine_cmd(J6_CMD_STYLE, 0);
-        ui_popup("Phrase", s->style_on ? "off" : "on");
+        if (ui.glo) {
+            int32_t inv = (j6_engine_get(J6_P_INVERSION) + 1) & 3;
+            j6_engine_set(J6_P_INVERSION, inv);
+            set_popup_param("Inversion", J6_P_INVERSION);
+        } else {
+            j6_engine_cmd(J6_CMD_STYLE, 0);
+            ui_popup("Phrase", s->style_on ? "off" : "on");
+        }
     }
     if (pr & BTN(BTN_REC)) {
         if (s->seq_state == J6_SEQ_STOPPED) ui_popup("Record ready", "press PLAY");
@@ -417,8 +423,14 @@ static void buttons(const j6_status_t *s)
         j6_engine_cmd(J6_CMD_REC, 0);
     }
     if (pr & BTN(BTN_ENV)) {
-        j6_engine_cmd(J6_CMD_HOLD, 0);
-        if (s->sel_step == J6_NONE) ui_popup("Hold", s->hold ? "off" : "on");
+        if (ui.glo && s->sel_step == J6_NONE) {
+            int32_t vm = (j6_engine_get(J6_P_VOICING) + 1) % (int32_t)J6_VOICE_COUNT;
+            j6_engine_set(J6_P_VOICING, vm);
+            set_popup_param("Voicing", J6_P_VOICING);
+        } else {
+            j6_engine_cmd(J6_CMD_HOLD, 0);
+            if (s->sel_step == J6_NONE) ui_popup("Hold", s->hold ? "off" : "on");
+        }
     }
     if (pr & BTN(BTN_HOME)) ui_page(PG_PLAY);
     if (pr & BTN(BTN_SEQ)) {

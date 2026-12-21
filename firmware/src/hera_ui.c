@@ -224,6 +224,8 @@ static const hera_item_t SET_ITEMS[] = {
     {J6_P_KEY, "Key (transpose)"},
     {J6_P_HOLDE, "Hold on step edit"},
     {J6_P_CHDL, "Chord legato"},
+    {J6_P_VOICING, "Chord voicing"},
+    {J6_P_INVERSION, "Chord inversion"},
     {J6_P_CNTI, "Count-in"},
     {-1, "MIDI"},
     {J6_P_CH, "MIDI channel"},
@@ -262,6 +264,16 @@ static void h_value(char *b, uint32_t id, int32_t v)
         h_cat(b, v ? "On" : "Off");
         return;
     case J6_P_HOLDE: h_cat(b, v ? "Keep" : "Release"); return;
+    case J6_P_VOICING: {
+        static const char *const VN[J6_VOICE_COUNT] = {"Raw", "Smooth", "Drop-2", "Bass-8"};
+        h_cat(b, VN[v >= 0 && v < (int32_t)J6_VOICE_COUNT ? v : 0]);
+        return;
+    }
+    case J6_P_INVERSION: {
+        static const char *const IN[4] = {"Root", "1st", "2nd", "3rd"};
+        h_cat(b, IN[v & 3]);
+        return;
+    }
     case J6_P_CNTI: if (!v) h_cat(b, "Off"); else h_cat(h_num(b, v), " beats"); return;
     case J6_P_SYNC: h_cat(b, SYNC[v & 3]); return;
     case J6_P_SCLK: h_num(b, (int32_t)j6_sclk_ppb((uint32_t)v)); return;
@@ -435,7 +447,18 @@ static void body_play(void)
         if (j6_engine_get(J6_P_OCT)) {
             p = h_cat(k, "O");
             h_signed(p, j6_engine_get(J6_P_OCT));
-            h_pill(x, (int32_t)y, k, 1, H_ACC);
+            x = h_pill(x, (int32_t)y, k, 1, H_ACC);
+        }
+        {
+            int32_t vm = j6_engine_get(J6_P_VOICING), iv = j6_engine_get(J6_P_INVERSION);
+            static const char *const VP[J6_VOICE_COUNT] = {"", "VL", "D2", "B8"};
+            if (vm > 0 && vm < (int32_t)J6_VOICE_COUNT && x < 210) x = h_pill(x, (int32_t)y, VP[vm], 1, H_JORG);
+            if (iv > 0 && x < 210) {
+                k[0] = 'I';
+                k[1] = (char)('0' + (iv & 3));
+                k[2] = 0;
+                h_pill(x, (int32_t)y, k, 1, H_JORG);
+            }
         }
     }
 }
@@ -449,6 +472,7 @@ static uint32_t key_play(void)
     h = h_mix(h, st.last_note);
     h = h_mix(h, pat->sound | (uint32_t)pat->phrase << 8);
     h = h_mix(h, (uint32_t)(j6_engine_get(J6_P_KEY) + 64) | (uint32_t)(j6_engine_get(J6_P_OCT) + 8) << 8);
+    h = h_mix(h, (uint32_t)j6_engine_get(J6_P_VOICING) | (uint32_t)j6_engine_get(J6_P_INVERSION) << 8);
     return h;
 }
 
