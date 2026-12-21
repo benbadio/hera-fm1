@@ -141,9 +141,17 @@ RAMINL int fl_wait_ready(uint32_t max_us, uint32_t *took_us)
     }
 }
 
+/* Known 1 MiB SPI NOR flash chips fitted in FM-1 units:
+ * Puya P25Q80 (0x856014) and UCUN UC25HQ80 (0xB36014). */
+static inline int fl_jedec_ok(uint32_t id)
+{
+    return id == 0x856014u || id == 0xB36014u;
+}
+#define FL_JEDEC_OK(id) fl_jedec_ok(id)
+
 /* ---- entry points: IRQs OFF, args/buffers in RAM ---- */
 
-static RAMFN uint32_t fl_jedec_ram(void)                 /* expect 0x856014 */
+static RAMFN uint32_t fl_jedec_ram(void)                 /* expect 0x856014 or 0xB36014 */
 {
     fl_saved_t s; uint32_t id;
     if (fl_enter(&s)) return 0;
