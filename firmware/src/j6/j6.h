@@ -739,6 +739,9 @@ void j6_seq_set_countin(j6_seq_t *s, uint32_t beats);     /* Cnt.I: 0 = off, 2..
  * queued or the current pattern again while playing cancels the queue. */
 void j6_seq_select(j6_seq_t *s, uint32_t idx, j6_evq_t *q);
 uint32_t j6_seq_queued(const j6_seq_t *s);   /* the queued pattern or J6_NONE */
+/* Arm a pattern switch at the end of the current pattern's full loop (used by song/pattern chaining).
+ * Pass J6_NONE to disarm. Ignored if a manual j6_seq_select() queue is active. */
+void j6_seq_set_next_loop(j6_seq_t *s, uint32_t idx);
 /* SQ-20, SQ-30, SQ-31: start at `from_step` (0 = PLAY); START(from_step) comes with the first tick.
  * From STANDBY: with Cnt.I off, playback and recording start together at from_step; with Cnt.I set,
  * the count-in runs first and then playback and recording start at step 0. Ignored unless STOPPED or
@@ -918,6 +921,20 @@ void j6_engine_status(j6_status_t *st);
 const j6_pattern_t *j6_engine_pattern(uint32_t idx);   /* read-only view of a working copy (UI) */
 const j6_synth_t *j6_engine_synth(void);         /* read-only view of the engine's synth (j6_synth_state.h:
                                                     host tests, a voice meter); may be one block old */
+/* Multi-pattern song chaining (up to J6_CHAIN_MAX entries, each repeating 1..16 loops). */
+#define J6_CHAIN_MAX 16u
+typedef struct {
+    uint8_t pat;                     /* 0..63 */
+    uint8_t reps;                    /* 1..16 loops before advancing */
+} j6_chain_step_t;
+uint32_t j6_engine_chain_len(void);
+uint32_t j6_engine_chain_pos(void);
+uint32_t j6_engine_chain_on(void);
+j6_chain_step_t j6_engine_chain_get(uint32_t idx);
+int32_t j6_engine_chain_add(uint32_t pat, uint32_t reps);
+void j6_engine_chain_pop(void);
+void j6_engine_chain_clear(void);
+void j6_engine_chain_enable(uint32_t on);
 /* main loop: deferred storage work (PATTERN_COPY, global settings once silent for 2 s), Active Sensing */
 void j6_engine_poll(void);
 /* PS-1 WRITE: the current pattern (all = 0) or every pattern (all = 1), and the global settings if they

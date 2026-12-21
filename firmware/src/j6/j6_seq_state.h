@@ -77,7 +77,8 @@ struct j6_seq_s {
     uint8_t cfg_plain_legato;        /* J6_CFG_PLAIN_LEGATO */
     uint8_t wplain_inh;              /* the STYLE OFF window playing (wstep) took STYLE OFF from the
                                         pattern phrase (PH-20: STYLE ON then applies at once) */
-    uint8_t reserved[2];
+    uint8_t next_loop;               /* pattern to switch to at full loop wrap (song chain), or J6_NONE */
+    uint8_t reserved;
 };
 
 J6_STATIC_ASSERT(clock_fits_budget, sizeof(struct j6_clock_s) <= J6_RAM_CLOCK_MAX);

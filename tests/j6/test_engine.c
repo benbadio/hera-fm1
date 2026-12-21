@@ -1914,6 +1914,54 @@ static void test_owner_decisions(void)
     apply();
 }
 
+static void test_pattern_chain(void)
+{
+    j6_status_t st;
+    eng();
+    /* Set up patterns 0, 1, 2 with 2-step 1/4-beat loops (48 ticks each) */
+    j6_engine_set(J6_P_LAST, 2);
+    j6_engine_set(J6_P_BEAT, J6_BEAT_1_4);
+    j6_engine_cmd(J6_CMD_PATTERN_COPY, 1);
+    j6_engine_cmd(J6_CMD_PATTERN_COPY, 2);
+    apply();
+    /* Chain: A1 x 2 -> A2 x 1 -> A3 x 1 */
+    CHECK_EQ(j6_engine_chain_add(0, 2), 1);
+    CHECK_EQ(j6_engine_chain_add(1, 1), 2);
+    CHECK_EQ(j6_engine_chain_add(2, 1), 3);
+    CHECK_EQ(j6_engine_chain_on(), 1u);
+    CHECK_EQ(j6_engine_chain_len(), 3u);
+    j6_engine_cmd(J6_CMD_PLAY, 0);
+    apply();
+    j6_engine_status(&st);
+    CHECK_EQ(st.pattern, 0u);
+    /* After 1st loop (48 ticks): still on pattern 0 (rep 2 of 2) */
+    run_ticks(50);
+    j6_engine_status(&st);
+    CHECK_EQ(st.pattern, 0u);
+    /* After 2nd loop (+48 ticks): switched cleanly to pattern 1 */
+    run_ticks(48);
+    j6_engine_status(&st);
+    CHECK_EQ(st.pattern, 1u);
+    CHECK_EQ(j6_engine_chain_pos(), 1u);
+    /* After 3rd loop (+48 ticks): switched cleanly to pattern 2 */
+    run_ticks(48);
+    j6_engine_status(&st);
+    CHECK_EQ(st.pattern, 2u);
+    CHECK_EQ(j6_engine_chain_pos(), 2u);
+    /* After 4th loop (+48 ticks): wrapped back to pattern 0 */
+    run_ticks(48);
+    j6_engine_status(&st);
+    CHECK_EQ(st.pattern, 0u);
+    CHECK_EQ(j6_engine_chain_pos(), 0u);
+    j6_engine_cmd(J6_CMD_STOP, 0);
+    apply();
+    j6_engine_chain_pop();
+    CHECK_EQ(j6_engine_chain_len(), 2u);
+    j6_engine_chain_clear();
+    CHECK_EQ(j6_engine_chain_on(), 0u);
+    CHECK(tap_balanced());
+}
+
 int main(void)
 {
     RUN(test_chord_key_block_chord);
@@ -1944,5 +1992,6 @@ int main(void)
     RUN(test_pattern_change_mid_pattern);
     RUN(test_delay_sync_engine);
     RUN(test_voice_sharing_render);
+    RUN(test_pattern_chain);
     return j6t_report("engine");
 }

@@ -40,6 +40,7 @@ typedef struct {
     uint8_t set_top;                     /* first visible settings row */
     uint8_t force;                       /* redraw everything */
     uint8_t chord_key;                   /* last chord key 0..11 (for the map highlight), 0xFF none */
+    uint8_t pat_copy_dst;                /* PG_PATTERNS copy-target cursor (0..63), 0xFF = inactive */
     uint32_t popup_until;                /* ms */
     char popup[32];
     uint8_t act_pct;                     /* a settings action being confirmed: 0..100 % of the hold */
@@ -201,7 +202,8 @@ typedef struct {
     const char *label;
 } hera_item_t;
 #define HERA_ACT_CLEAR 1000              /* actions: held SAVE confirms */
-#define HERA_ACT_FACTORY 1001
+#define HERA_ACT_INIT 1001
+#define HERA_ACT_FACTORY 1002
 #define HERA_HOLD_MS 1500u
 static int is_act(int32_t id) { return id >= HERA_ACT_CLEAR; }
 static const hera_item_t SET_ITEMS[] = {
@@ -235,6 +237,7 @@ static const hera_item_t SET_ITEMS[] = {
     {J6_P_USBD, "USB audio level"},
     {-1, "RESET"},
     {HERA_ACT_CLEAR, "Clear pattern"},
+    {HERA_ACT_INIT, "Init pattern"},
     {HERA_ACT_FACTORY, "Factory reset"},
 };
 #define SET_N (sizeof SET_ITEMS / sizeof SET_ITEMS[0])
@@ -337,7 +340,11 @@ static void draw_bottom(void)
     }
     if (ui.page == PG_SETTINGS) {
         if (is_act(SET_ITEMS[ui.set_cursor].id)) {
-            h_text_c(120, 4, ui.set_cursor == SET_N - 1u ? "Erases ALL patterns + settings" : "Empties this pattern's steps", H_DIM, H_BG, 1u);
+            int32_t aid = SET_ITEMS[ui.set_cursor].id;
+            const char *desc = aid == HERA_ACT_FACTORY ? "Erases ALL patterns + settings"
+                             : aid == HERA_ACT_INIT    ? "Resets steps, sound and tempo"
+                                                       : "Empties this pattern's steps";
+            h_text_c(120, 4, desc, H_DIM, H_BG, 1u);
             h_text_c(120, 22, "Hold SAVE to confirm", H_JRED, H_BG, 1u);
         } else {
             h_text_c(120, 4, "PRESETS: choose   K1: change", H_DIM, H_BG, 1u);
@@ -634,33 +641,70 @@ static uint32_t pat_has_notes(uint32_t idx)
 }
 static void body_patterns(void)
 {
-    uint32_t r, c;
-    char b[4];
+    uint32_t r, c, clen = j6_engine_chain_len(), cpos = j6_engine_chain_pos(), con = j6_engine_chain_on();
+    char b[40];
     for (c = 0; c < 8u; c++) {
         b[0] = (char)('1' + c);
         b[1] = 0;
-        h_text_c(38 + (int32_t)c * 25, 2, b, H_DIM, H_BG, 1u);
+        h_text_c(38 + (int32_t)c * 25, 0, b, H_DIM, H_BG, 1u);
     }
     for (r = 0; r < 8u; r++) {
         b[0] = (char)('A' + r);
         b[1] = 0;
-        h_text(8, 21 + (int32_t)r * 17, b, H_DIM, H_BG);
+        h_text(8, 17 + (int32_t)r * 16, b, H_DIM, H_BG);
         for (c = 0; c < 8u; c++) {
             uint32_t idx = r * 8u + c, cur = idx == st.pattern, q = idx == st.queued;
+            uint32_t dst = ui.pat_copy_dst == idx;
             uint32_t dirty = (st.dirty[idx / 32u] >> (idx % 32u)) & 1u;
-            int32_t x = 27 + (int32_t)c * 25, y = 22 + (int32_t)r * 17;
+            int32_t x = 27 + (int32_t)c * 25, y = 18 + (int32_t)r * 16;
             uint16_t bg = cur ? H_ACC : pat_has_notes(idx) ? H_PANEL2 : H_PANEL;
-            cv_rect(x, y, 20, 15, bg);
-            if (q) h_frame(x, y, 20, 15, H_OK);
+            cv_rect(x, y, 20, 14, bg);
+            if (dst) h_frame(x, y, 20, 14, H_JORG);
+            else if (q) h_frame(x, y, 20, 14, H_OK);
             if (dirty) cv_rect(x + 15, y + 2, 3, 3, cur ? H_BG : H_JRED);
         }
     }
-    h_text(8, 162, "PRESETS: pattern +GLO: bank", H_DIM, H_BG);
+    if (ui.pat_copy_dst < J6_PATTERNS) {
+        char p1[4], p2[4], *p = h_cat(b, "Copy ");
+        h_pat(p1, st.pattern);
+        h_pat(p2, ui.pat_copy_dst);
+        p = h_cat(p, p1);
+        p = h_cat(p, "->");
+        p = h_cat(p, p2);
+        h_cat(p, " GLO+G3:go");
+        h_text(6, 150, b, H_JORG, H_BG);
+        h_text(6, 164, "PRESETS: dst  GLO+F3: cancel", H_DIM, H_BG);
+    } else if (ui.glo) {
+        h_text(6, 150, "GLO+ F3:copy G3:go A3:+chain", H_ACC, H_BG);
+        h_text(6, 164, "B3:-chain  C4:on/off D4:clr", H_ACC, H_BG);
+    } else if (clen) {
+        uint32_t i;
+        int32_t x = 6;
+        x = h_text(x, 149, con ? "SONG " : "CHN  ", con ? H_OK : H_DIM, H_BG);
+        for (i = 0; i < clen && x < 216; i++) {
+            j6_chain_step_t cs = j6_engine_chain_get(i);
+            char tok[8], *tp = h_pat(tok, cs.pat);
+            if (cs.reps > 1u) {
+                *tp++ = 'x';
+                h_num(tp, cs.reps);
+            }
+            x = h_text(x, 149, tok, i == cpos ? H_OK : H_TXT, H_BG) + 4;
+        }
+        h_text(6, 164, "Hold GLO for copy/chain", H_DIM, H_BG);
+    } else {
+        h_text(6, 150, "PRESETS: pattern +GLO: bank", H_DIM, H_BG);
+        h_text(6, 164, "Hold GLO for copy & chains", H_DIM, H_BG);
+    }
 }
 static uint32_t key_patterns(void)
 {
-    uint32_t h = 2166136261u, i;
-    h = h_mix(h, st.pattern | (uint32_t)st.queued << 8);
+    uint32_t h = 2166136261u, i, clen = j6_engine_chain_len();
+    h = h_mix(h, st.pattern | (uint32_t)st.queued << 8 | (uint32_t)ui.pat_copy_dst << 16 | (uint32_t)ui.glo << 24);
+    h = h_mix(h, clen | (j6_engine_chain_on() << 8) | (j6_engine_chain_pos() << 16));
+    for (i = 0; i < clen; i++) {
+        j6_chain_step_t cs = j6_engine_chain_get(i);
+        h = h_mix(h, cs.pat | ((uint32_t)cs.reps << 8));
+    }
     h = h_mix(h, st.dirty[0]);
     h = h_mix(h, st.dirty[1]);
     for (i = 0; i < J6_PATTERNS; i++) h = h_mix(h, pat_has_notes(i));
