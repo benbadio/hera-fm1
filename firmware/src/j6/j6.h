@@ -581,6 +581,10 @@ typedef struct {
 } j6_global_t;                       /* 16 bytes */
 #define J6_OPT_HOLD_KEEP 0x01u       /* HoLd.E = KEEP: entering step edit leaves the HOLD latch on (D1) */
 #define J6_OPT_CHORD_RETRIG 0x02u    /* cHd.L = OFF: a chord change retriggers shared notes too (D3) */
+#define J6_OPT_VOICING_SHIFT 2u      /* bits 2..3: J6_VOICE_* (0..3) */
+#define J6_OPT_VOICING_MASK 0x0Cu
+#define J6_OPT_INV_SHIFT 4u          /* bits 4..5: chord inversion (0..3) */
+#define J6_OPT_INV_MASK 0x30u
 #define J6_GLOBAL_FORMAT 1u
 #define J6_GLOBAL_BYTES 32u          /* encoded size in storage (format byte + fields + zero padding) */
 
@@ -609,6 +613,21 @@ uint32_t j6_chord_raw(uint32_t set, uint32_t idx, uint8_t out[J6_CHORD_NOTES]);
  * j6_chord_tag(idx, oct + j6_key_floor12(key)) for the step (SQ-3, SQ-11). */
 uint32_t j6_chord_notes(uint32_t set, int32_t key, int32_t oct, int32_t key_tr,
                         uint8_t out[J6_CHORD_NOTES], uint8_t *tag);
+
+/* chord voicing modes applied to chord-mode output */
+enum {
+    J6_VOICE_RAW = 0,                /* J-6 chord table voicing as listed */
+    J6_VOICE_SMOOTH,                 /* voice-lead tones by +-12 toward the previous chord */
+    J6_VOICE_DROP2,                  /* drop the 2nd-highest voice an octave for open spread */
+    J6_VOICE_BASS,                   /* drop the lowest voice an octave for deep bass support */
+    J6_VOICE_COUNT
+};
+
+/* Apply voicing mode (J6_VOICE_*) and inversion (0..3) to ascending notes[0..n-1] in place.
+ * In J6_VOICE_SMOOTH, ref[0..ref_n-1] is the previous chord (ref_n == 0 uses center 60).
+ * Result stays ascending, distinct and within 0..127; unused tail slots are J6_NO_NOTE. */
+uint32_t j6_chord_voice(uint8_t notes[J6_CHORD_NOTES], uint32_t n, uint32_t mode, uint32_t inv,
+                        const uint8_t *ref, uint32_t ref_n);
 
 const char *j6_chord_name(uint32_t set, uint32_t idx);   /* "Cadd9"; "" if out of range */
 const char *j6_chord_genre(uint32_t set);               /* "Pop"; "" if out of range */
@@ -840,6 +859,8 @@ enum {
     J6_P_KEY,             /* KEY transpose -12..12 */
     J6_P_HOLDE,           /* HoLd.E: 0 = OFF (entering step edit releases HOLD), 1 = KEEP (D1) */
     J6_P_CHDL,            /* cHd.L: 1 = On (shared chord notes keep sounding), 0 = OFF retrigger (D3) */
+    J6_P_VOICING,         /* J6_VOICE_* chord voicing mode */
+    J6_P_INVERSION,       /* chord inversion 0..3 */
     /* panel state (not saved, HD-4) */
     J6_P_OCT,             /* octave -3..3 */
     J6_P_HOLD,            /* HOLD latch 0/1 (outside step edit) */
