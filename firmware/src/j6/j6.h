@@ -587,6 +587,7 @@ typedef struct {
 #define J6_OPT_VOICING_MASK 0x0Cu
 #define J6_OPT_INV_SHIFT 4u          /* bits 4..5: chord inversion (0..3) */
 #define J6_OPT_INV_MASK 0x30u
+#define J6_OPT_COMPASS_OFF 0x40u     /* CoMP = OFF: hide harmonic next-chord compass hints */
 #define J6_GLOBAL_FORMAT 1u
 #define J6_GLOBAL_BYTES 32u          /* encoded size in storage (format byte + fields + zero padding) */
 
@@ -635,6 +636,8 @@ const char *j6_chord_name(uint32_t set, uint32_t idx);   /* "Cadd9"; "" if out o
 const char *j6_chord_genre(uint32_t set);               /* "Pop"; "" if out of range */
 /* Jump to the first set of the next (dir > 0) or previous (dir < 0) distinct genre among 0..99. */
 uint32_t j6_chord_next_genre(uint32_t set, int32_t dir);
+/* 12-bit mask of up to `max_hints` harmonically compatible follow-up chord keys in `set` from `from_idx`. */
+uint16_t j6_chord_suggest(uint32_t set, uint32_t from_idx, uint32_t max_hints);
 
 /* "C4", "F#3", "C-1" (C-1: C4 = 60) into buf; "--" for a note above 127 */
 void j6_note_name(uint32_t note, char buf[5]);
@@ -868,6 +871,7 @@ enum {
     J6_P_CHDL,            /* cHd.L: 1 = On (shared chord notes keep sounding), 0 = OFF retrigger (D3) */
     J6_P_VOICING,         /* J6_VOICE_* chord voicing mode */
     J6_P_INVERSION,       /* chord inversion 0..3 */
+    J6_P_COMPASS,         /* harmonic next-chord LED & Chord Map guide: 1 = On, 0 = Off */
     /* panel state (not saved, HD-4) */
     J6_P_OCT,             /* octave -3..3 */
     J6_P_HOLD,            /* HOLD latch 0/1 (outside step edit) */

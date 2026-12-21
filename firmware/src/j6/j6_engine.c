@@ -204,6 +204,7 @@ static const j6_param_info_t j6e_params[J6_P_COUNT] = {
     {0, 1, 1, 0, "cHd.L"},
     {0, (int16_t)J6_VOICE_COUNT - 1, 0, 0, "Voic"},
     {0, 3, 0, 0, "Inv"},
+    {0, 1, 1, 0, "CoMP"},
     {J6_OCT_MIN, J6_OCT_MAX, 0, 0, "Oct"},
     {0, 1, 0, 0, "HOLd"},
     {0, 1, 0, 0, "CHrd"},
@@ -1250,6 +1251,10 @@ static void j6e_set(uint32_t param, int32_t v)
                                  (((uint32_t)v << J6_OPT_INV_SHIFT) & J6_OPT_INV_MASK));
         j6e_mark_global();
         break;
+    case J6_P_COMPASS:
+        j6e_s.g.opts = (uint8_t)(v ? (j6e_s.g.opts & ~J6_OPT_COMPASS_OFF) : (j6e_s.g.opts | J6_OPT_COMPASS_OFF));
+        j6e_mark_global();
+        break;
     case J6_P_OCT:
         j6e_s.oct = (int8_t)v;
         break;
@@ -1316,6 +1321,7 @@ int32_t j6_engine_get(uint32_t param)
     case J6_P_CHDL: return (j6e_s.g.opts & J6_OPT_CHORD_RETRIG) ? 0 : 1;
     case J6_P_VOICING: return (int32_t)((j6e_s.g.opts & J6_OPT_VOICING_MASK) >> J6_OPT_VOICING_SHIFT);
     case J6_P_INVERSION: return (int32_t)((j6e_s.g.opts & J6_OPT_INV_MASK) >> J6_OPT_INV_SHIFT);
+    case J6_P_COMPASS: return (j6e_s.g.opts & J6_OPT_COMPASS_OFF) ? 0 : 1;
     case J6_P_OCT: return j6e_s.oct;
     case J6_P_HOLD: return j6e_s.hold;
     case J6_P_CHORD: return j6e_s.chord;
@@ -1627,7 +1633,8 @@ static int32_t j6e_global_decode(j6_global_t *g, const uint8_t *b)
     g->chord_set = (uint8_t)j6e_pclamp(J6_P_CHORD_SET, b[13]);
     g->key = (int8_t)j6e_pclamp(J6_P_KEY, (int8_t)b[14]);
     g->pattern = (uint8_t)(b[15] < J6_PATTERNS ? b[15] : 0u);
-    g->opts = (uint8_t)(b[16] & (J6_OPT_HOLD_KEEP | J6_OPT_CHORD_RETRIG | J6_OPT_VOICING_MASK | J6_OPT_INV_MASK));
+    g->opts = (uint8_t)(b[16] & (J6_OPT_HOLD_KEEP | J6_OPT_CHORD_RETRIG |
+                                  J6_OPT_VOICING_MASK | J6_OPT_INV_MASK | J6_OPT_COMPASS_OFF));
     return 0;
 }
 

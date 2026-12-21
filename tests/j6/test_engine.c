@@ -2001,6 +2001,18 @@ static void test_user_chord_sets(void)
     CHECK_EQ(out[0], 60); CHECK_EQ(out[1], 64); CHECK_EQ(out[2], 67);
 }
 
+static void test_compass_setting(void)
+{
+    eng();
+    CHECK_EQ(j6_engine_get(J6_P_COMPASS), 1);
+    j6_engine_set(J6_P_COMPASS, 0);
+    apply();
+    CHECK_EQ(j6_engine_get(J6_P_COMPASS), 0);
+    j6_engine_set(J6_P_COMPASS, 1);
+    apply();
+    CHECK_EQ(j6_engine_get(J6_P_COMPASS), 1);
+}
+
 int main(void)
 {
     RUN(test_chord_key_block_chord);
@@ -2033,5 +2045,6 @@ int main(void)
     RUN(test_voice_sharing_render);
     RUN(test_voice_leading_engine);
     RUN(test_user_chord_sets);
+    RUN(test_compass_setting);
     return j6t_report("engine");
 }

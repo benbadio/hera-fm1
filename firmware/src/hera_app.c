@@ -534,8 +534,13 @@ static void leds(const j6_status_t *s)
         flash = (fm1_ms - flash_t0) < len_ms / 2u;
     }
     uint32_t rec = s->recording || s->seq_state == J6_SEQ_STANDBY || s->seq_state == J6_SEQ_COUNTIN;
+    uint16_t compass = 0;
+    if (ui.page != PG_SEQ && !rec && s->chord && s->last_chord != J6_NO_CHORD && j6_engine_get(J6_P_COMPASS)) {
+        compass = j6_chord_suggest((uint32_t)j6_engine_get(J6_P_CHORD_SET), j6_chord_tag_idx(s->last_chord), 3u);
+    }
     for (k = 0; k < 27u; k++) {
         uint32_t on = (s->keys_lit >> k) & 1u;
+        uint32_t dim = 0;
         if (ui.page == PG_SEQ || rec) {        /* the white keys' lights are the steps of this page (and while recording, on any page: the step that takes your notes flashes) */
             on = (fm1_in.notes >> k) & 1u;
             if (WHITE_STEP[k] >= 0) {
@@ -546,8 +551,12 @@ static void leds(const j6_status_t *s)
                 else if (s->sel_step == step) on |= blink;                /* the step being edited blinks */
                 else on |= filled;
             }
+        } else if (compass) {
+            uint32_t ci = j6_key_chord_idx((int32_t)k + J6_KEY_MIN);
+            if (!on && (compass & (1u << ci))) dim = 1;
         }
         fm1_led_key(KEY_LED(k), (int)on);
+        fm1_led_key_dim(KEY_LED(k), (int)dim);
     }
     fm1_led_key(BTN_PLAY, s->seq_state == J6_SEQ_PLAYING || (s->seq_state == J6_SEQ_STANDBY && blink));
     fm1_led_key(BTN_REC, s->recording || s->seq_state == J6_SEQ_STANDBY);

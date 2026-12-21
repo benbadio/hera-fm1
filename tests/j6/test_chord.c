@@ -1230,6 +1230,24 @@ static void test_next_genre(void)
     CHECK_EQ(j6_chord_next_genre(100, -1), 99u);
 }
 
+static void test_chord_suggest(void)
+{
+    uint32_t s, k, cnt, i;
+    uint16_t m;
+    for (s = 0; s < J6_CHORD_SETS; s++) {
+        for (k = 0; k < J6_CHORDS; k++) {
+            m = j6_chord_suggest(s, k, 3u);
+            CHECK_EQ(m & (1u << k), 0u);             /* never suggests the chord itself */
+            for (cnt = 0, i = 0; i < J6_CHORDS; i++)
+                if (m & (1u << i)) cnt++;
+            CHECK_EQ(cnt, 3u);
+        }
+    }
+    CHECK_EQ(j6_chord_suggest(100u, 0u, 3u), 0u);
+    CHECK_EQ(j6_chord_suggest(0u, 12u, 3u), 0u);
+    CHECK_EQ(j6_chord_suggest(0u, 0u, 0u), 0u);
+}
+
 int main(void)
 {
     RUN(test_table_shape);
@@ -1249,5 +1267,6 @@ int main(void)
     RUN(test_note_name);
     RUN(test_chord_voice);
     RUN(test_next_genre);
+    RUN(test_chord_suggest);
     return j6t_report("chord");
 }
