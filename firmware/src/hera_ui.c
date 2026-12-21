@@ -47,9 +47,9 @@ typedef struct {
 } hera_ui_t;
 static hera_ui_t ui;
 
-/* the scope: app_audio writes one point every 4 frames (2 ms of sound across the 240 px strip at
- * 44.1 kHz ~ 22 ms) */
-#define SCOPE_N 240u
+/* the scope: app_audio writes one point every 4 frames (240 px displayed + 120-sample trigger search) */
+#define SCOPE_W 240u
+#define SCOPE_N 360u
 static volatile int16_t scope[SCOPE_N];
 static volatile uint32_t scope_w;
 
@@ -269,9 +269,19 @@ static void h_value(char *b, uint32_t id, int32_t v)
     default: h_num(b, v); return;
     }
 }
-static int32_t set_step(uint32_t id)                 /* one detent */
+static int32_t set_step(uint32_t id, uint32_t glo)   /* one detent; GLO: fine tempo, coarse wide ranges */
 {
-    return id == J6_P_TEMPO10 ? 10 : 1;
+    switch (id) {
+    case J6_P_TEMPO10: return glo ? 1 : 10;
+    case J6_P_LAST: return glo ? 8 : 1;
+    case J6_P_SHUFFLE:
+    case J6_P_VOL:
+    case J6_P_AVEL:
+    case J6_P_VELO:
+    case J6_P_TUNE10:
+    case J6_P_USBD: return glo ? 10 : 1;
+    default: return 1;
+    }
 }
 
 /* ---- regions ------------------------------------------------------------------------------------- */
@@ -307,8 +317,19 @@ static void draw_top(void)
     } else {
         h_text(x + 8, 2, PAGE_TITLE[ui.page], H_TXT, H_PANEL);
     }
-    h_fix1(b, st.tempo10);
-    h_text_r(212, 2, b, st.ext_clock ? H_OK : H_TXT, H_PANEL);
+    {
+        int32_t batt = platform_batt_pct();
+        h_fix1(b, st.tempo10);
+        h_text_r(batt >= 0 ? 202 : 212, 2, b, st.ext_clock ? H_OK : H_TXT, H_PANEL);
+        if (batt >= 0) {
+            int32_t fill = (batt * 9 + 50) / 100;
+            uint16_t col = batt <= 20 ? H_JRED : batt <= 40 ? H_OK : H_TXT;
+            h_frame(206, 6, 11, 8, H_DIM);
+            cv_rect(217, 8, 2, 4, H_DIM);
+            if (fill > 9) fill = 9;
+            if (fill > 0) cv_rect(207, 7, fill, 6, col);
+        }
+    }
     /* transport glyph */
     if (st.recording || st.seq_state == J6_SEQ_STANDBY || st.seq_state == J6_SEQ_COUNTIN) {
         int32_t i;
@@ -341,7 +362,7 @@ static void draw_bottom(void)
     }
     if (ui.page == PG_SETTINGS) {
         if (is_act(SET_ITEMS[ui.set_cursor].id)) {
-            h_text_c(120, 4, ui.set_cursor == SET_N - 1u ? "Erases ALL patterns + settings" : "Empties this pattern's steps", H_DIM, H_BG, 1u);
+            h_text_c(120, 4, SET_ITEMS[ui.set_cursor].id == HERA_ACT_FACTORY ? "Erases ALL patterns + settings" : "Empties this pattern's steps", H_DIM, H_BG, 1u);
             h_text_c(120, 22, "Hold SAVE to confirm", H_JRED, H_BG, 1u);
         } else {
             h_text_c(120, 4, "PRESETS: choose   K1: change", H_DIM, H_BG, 1u);
@@ -433,12 +454,20 @@ static uint32_t key_play(void)
 
 static void draw_scope(void)
 {
-    uint32_t i, w = scope_w;
+    uint32_t i, w = scope_w, trig = 0, search = SCOPE_N - SCOPE_W;
     int32_t prev = 0;
+    for (i = 0; i < search; i++) {
+        int32_t a = scope[(w + i) % SCOPE_N], b = scope[(w + i + 1u) % SCOPE_N];
+        if (a < 0 && b >= 0) {
+            trig = i + 1u;
+            break;
+        }
+    }
+    w = (w + trig) % SCOPE_N;
     cv_oy = 0;
     cv_begin(240, 46, H_BG);
     cv_rect(0, 23, 240, 1, H_PANEL2);
-    for (i = 0; i < SCOPE_N; i++) {
+    for (i = 0; i < SCOPE_W; i++) {
         int32_t v = scope[(w + i) % SCOPE_N], y = 23 - v * 20 / 16384;
         if (y < 1) y = 1;
         if (y > 44) y = 44;
@@ -511,8 +540,12 @@ static void body_phrase(void)
             if (x0 + w > 224u) w = 224u - x0;
             cv_rect(8 + (int32_t)x0, y, (int32_t)w, 14, (e->src & J6_PEV_ACCENT) ? H_JORG : H_TXT);
         }
-        p = h_num(b, (int32_t)beats);
-        h_cat(p, beats == 1u ? "-beat loop" : "-beat loop");
+        if (beats) {
+            p = h_num(b, (int32_t)beats);
+            h_cat(p, "-beat loop");
+        } else {
+            h_cat(b, "<1-beat loop");
+        }
         h_text(10, 160, b, H_DIM, H_BG);
         cv_rect(160, 164, 10, 8, H_JORG);
         h_text_r(230, 160, "accent", H_DIM, H_BG);
@@ -806,11 +839,13 @@ static uint32_t key_body(void)
 }
 static uint32_t key_top(void)
 {
+    int32_t batt = platform_batt_pct();
     uint32_t h = 2166136261u;
     h = h_mix(h, st.pattern | (uint32_t)st.queued << 8 | (uint32_t)st.seq_state << 16 | (uint32_t)st.recording << 24);
     h = h_mix(h, st.recording ? (uint32_t)st.step_now : 0u);
     h = h_mix(h, st.tempo10 | (uint32_t)st.ext_clock << 16 | (uint32_t)st.countin_left << 20);
     h = h_mix(h, (st.dirty[st.pattern / 32u] >> (st.pattern % 32u)) & 1u);
+    h = h_mix(h, (uint32_t)(batt >= 0 ? batt / 5 + 1 : 0));
     return h_mix(h, ui.page);
 }
 static uint32_t key_bottom(void)

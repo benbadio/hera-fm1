@@ -282,12 +282,15 @@ void fm1_alnk0_irq(void)                       /* via isr_alnk0 (hal/fm1_isr.S) 
 }
 extern void isr_alnk0(void);
 
+static int32_t batt_pct = -1;                   /* -1: unavailable; else 0..100 % */
+static int32_t platform_batt_pct(void) { return batt_pct; }
+
 /* ---- the main loop's duties: watchdog, USB, the installer's update request, the MASTER knob */
 static void platform_poll(void)
 {
-    static int32_t knob_avg = 512 * 16;
-    static uint32_t adc_ms;
-    static uint8_t adc_ready;
+    static int32_t knob_avg = 512 * 16, batt_avg;
+    static uint32_t adc_ms, batt_ms;
+    static uint8_t adc_ready, batt_ready;
     int32_t a;
     fm1_wdt_feed();
     usb_retry(fm1_ms);
@@ -316,6 +319,17 @@ static void platform_poll(void)
             adc_ready = 1;
             k10 = (uint32_t)(knob_avg / 16);
             master_q12 = (int32_t)((k10 * k10) >> 8);
+        }
+    }
+    if (!batt_ready || (uint32_t)(fm1_ms - batt_ms) >= 1000u) {
+        batt_ms = fm1_ms;
+        if ((a = fm1_adc_read(FM1_ADC_BATT)) >= 100) {
+            int32_t raw, pct;
+            batt_avg = batt_ready ? batt_avg + (a * 16 - batt_avg) / 4 : a * 16;
+            batt_ready = 1;
+            raw = batt_avg / 16;                /* ~527 (3.4 V) .. ~651 (4.2 V) on 1:1 divider @ 3.3 V */
+            pct = (raw - 527) * 100 / (651 - 527);
+            batt_pct = pct < 0 ? 0 : pct > 100 ? 100 : pct;
         }
     }
 }

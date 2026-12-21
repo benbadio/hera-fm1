@@ -305,7 +305,7 @@ static void encoders(const j6_status_t *s)
         if (ui.page == PG_SETTINGS) {
             if (k == 0u && !is_act(SET_ITEMS[ui.set_cursor].id)) {
                 uint32_t id = (uint32_t)SET_ITEMS[ui.set_cursor].id;
-                j6_engine_set(id, j6_engine_get(id) + d * set_step(id));
+                j6_engine_set(id, j6_engine_get(id) + d * set_step(id, ui.glo));
                 set_popup_param(SET_ITEMS[ui.set_cursor].label, id);
             }
             continue;
@@ -458,7 +458,7 @@ static void buttons(const j6_status_t *s)
         hera_flash_mute();
         rc = j6_engine_write(ui.glo ? 1u : 0u);
         hera_flash_unmute();
-        if (rc == 0) ui_popup(ui.glo ? "Saved" : "Saved", ui.glo ? "all patterns" : b);
+        if (rc == 0) ui_popup("Saved", ui.glo ? "all patterns" : b);
         else ui_popup("Save failed", "");
     }
     if (pr & (BTN(BTN_OCT_DOWN) | BTN(BTN_OCT_UP))) {
