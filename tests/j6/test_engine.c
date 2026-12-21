@@ -2061,6 +2061,59 @@ static void test_pattern_chain(void)
     CHECK(tap_balanced());
 }
 
+static void test_sysex_backup_restore(void)
+{
+    uint8_t req[384], rep[J6_SYSEX_MAX_REPLY], h0[J6_SYSEX_MAX_REPLY], h1[J6_SYSEX_MAX_REPLY], g0[J6_SYSEX_MAX_REPLY];
+    int32_t rn, l0, l1, lg;
+    eng();
+    /* Ping */
+    req[0] = 0x7Du; req[1] = 'H'; req[2] = 'R'; req[3] = 0x01u;
+    rn = j6_sysex_handle(req, 4u, rep, sizeof rep);
+    CHECK(rn >= 10);
+    CHECK_EQ(rep[0], 0xF0u);
+    CHECK_EQ(rep[rn - 1], 0xF7u);
+    /* Non-HERA SysEx is ignored (0) */
+    req[0] = 0x22u;
+    CHECK_EQ(j6_sysex_handle(req, 4u, rep, sizeof rep), 0);
+    /* Edit pattern 0 and globals, pull both halves via SysEx GET */
+    j6_engine_set(J6_P_TEMPO10, 1425);
+    j6_engine_set(J6_P_VELO, 77);
+    apply();
+    req[0] = 0x7Du; req[1] = 'H'; req[2] = 'R'; req[3] = 0x02u; req[4] = 0u; req[5] = 0u;
+    l0 = j6_sysex_handle(req, 6u, h0, sizeof h0);
+    CHECK(l0 > 300);
+    req[5] = 1u;
+    l1 = j6_sysex_handle(req, 6u, h1, sizeof h1);
+    CHECK(l1 > 300);
+    req[4] = J6_SLOT_GLOBAL; req[5] = 0u;
+    lg = j6_sysex_handle(req, 6u, g0, sizeof g0);
+    CHECK(lg > 30);
+    /* Reset engine and push pattern 0 into pattern 5 + globals via SysEx PUT */
+    eng();
+    CHECK_EQ(j6_engine_pattern(5)->tempo10, J6_TEMPO10_DEF);
+    CHECK_EQ(j6_engine_get(J6_P_VELO), J6_VELO_DEF);
+    /* Build PUT half 0 for slot 5 */
+    req[0] = 0x7Du; req[1] = 'H'; req[2] = 'R'; req[3] = 0x03u; req[4] = 5u; req[5] = 0u;
+    memcpy(req + 6, h0 + 7, (size_t)(l0 - 8));
+    rn = j6_sysex_handle(req, (uint32_t)(6 + l0 - 8), rep, sizeof rep);
+    CHECK(rn > 0);
+    CHECK_EQ(rep[7], 0u);
+    /* Build PUT half 1 for slot 5 */
+    req[4] = 5u; req[5] = 1u;
+    memcpy(req + 6, h1 + 7, (size_t)(l1 - 8));
+    rn = j6_sysex_handle(req, (uint32_t)(6 + l1 - 8), rep, sizeof rep);
+    CHECK(rn > 0);
+    CHECK_EQ(rep[7], 0u);
+    CHECK_EQ(j6_engine_pattern(5)->tempo10, 1425u);
+    /* Build PUT globals */
+    req[4] = J6_SLOT_GLOBAL; req[5] = 0u;
+    memcpy(req + 6, g0 + 7, (size_t)(lg - 8));
+    rn = j6_sysex_handle(req, (uint32_t)(6 + lg - 8), rep, sizeof rep);
+    CHECK(rn > 0);
+    CHECK_EQ(rep[7], 0u);
+    CHECK_EQ(j6_engine_get(J6_P_VELO), 77);
+}
+
 int main(void)
 {
     RUN(test_chord_key_block_chord);
@@ -2095,5 +2148,6 @@ int main(void)
     RUN(test_user_chord_sets);
     RUN(test_compass_setting);
     RUN(test_pattern_chain);
+    RUN(test_sysex_backup_restore);
     return j6t_report("engine");
 }

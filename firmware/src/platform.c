@@ -294,6 +294,14 @@ static void platform_poll(void)
     int32_t a;
     fm1_wdt_feed();
     usb_retry(fm1_ms);
+#if defined(APP_SYSEX_HOOK) && !defined(DINGHY_HOST) && !defined(DINGHY_WEB)
+    {
+        const uint8_t *sxp;
+        uint32_t sxn;
+        if (ota_frame_get(&sxp, &sxn) && APP_SYSEX_HOOK(sxp, sxn))
+            ota_frame_done();
+    }
+#endif
     ota_service();
     if (usb.ota_req) {
         usb.ota_req = 0;
