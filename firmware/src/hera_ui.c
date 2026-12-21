@@ -220,6 +220,7 @@ static const hera_item_t SET_ITEMS[] = {
     {J6_P_KEY, "Key (transpose)"},
     {J6_P_HOLDE, "Hold on step edit"},
     {J6_P_CHDL, "Chord legato"},
+    {J6_P_COMPASS, "Chord compass"},
     {J6_P_CNTI, "Count-in"},
     {-1, "MIDI"},
     {J6_P_CH, "MIDI channel"},
@@ -254,7 +255,7 @@ static void h_value(char *b, uint32_t id, int32_t v)
     case J6_P_SHUFFLE: h_cat(h_signed(b, v), v ? "%" : ""); return;
     case J6_P_TRAN: case J6_P_KEY: case J6_P_OCT: h_signed(b, v); return;
     case J6_P_PCHG: if (v == 0) h_cat(b, "Next step"); else h_cat(h_cat(h_num(b, v), v == 1 ? " beat" : " beats"), ""); return;
-    case J6_P_DSYNC: case J6_P_THRU: case J6_P_TXPC: case J6_P_RXPC: case J6_P_CHDL:
+    case J6_P_DSYNC: case J6_P_THRU: case J6_P_TXPC: case J6_P_RXPC: case J6_P_CHDL: case J6_P_COMPASS:
         h_cat(b, v ? "On" : "Off");
         return;
     case J6_P_HOLDE: h_cat(b, v ? "Keep" : "Release"); return;
@@ -448,31 +449,37 @@ static void body_chords(void)
 {
     char b[40], *p;
     uint32_t set = (uint32_t)j6_engine_get(J6_P_CHORD_SET), k, ci = live_chord_idx();
+    uint16_t hints = (st.chord && ci < 12u && j6_engine_get(J6_P_COMPASS)) ? j6_chord_suggest(set, ci, 3u) : 0u;
     p = h_cat(b, "Set ");
     p = h_num(p, (int32_t)set + 1);
     h_cat(p, " of 100");
     h_text(10, 4, b, H_ACC, H_BG);
     h_text_r(230, 4, j6_chord_genre(set), H_TXT, H_BG);
     if (!st.chord) h_text(10, 22, "CHORD is off: tap SEL to play these", H_DIM, H_BG);
+    else if (hints) h_text(10, 22, "Yellow = suggested next chords", H_OK, H_BG);
     else h_text(10, 22, "PRESETS knob: browse sets", H_DIM, H_BG);
     /* the key map: two columns of six keys, laid out like a keyboard (black keys darker) */
     for (k = 0; k < 12u; k++) {
         int32_t col = (int32_t)(k / 6u), row = (int32_t)(k % 6u), x = 6 + col * 117, y = 44 + row * 22;
-        uint32_t black = (0x54Au >> k) & 1u, now = st.chord && ci == k;
+        uint32_t black = (0x54Au >> k) & 1u, now = st.chord && ci == k, next = (hints >> k) & 1u;
         uint16_t bg = now ? H_ACC : black ? H_BLACKKEY : H_WHITEKEY, fg = now ? H_BG : H_TXT;
         cv_rect(x, y, 111, 20, bg);
         cv_rect(x, y, 30, 20, now ? H_ACC : black ? RGB(4, 4, 6) : H_CREAM);
         h_text_c(x + 15, y + 2, NOTE_NM[k], now ? H_BG : black ? H_TXT : H_BG, now ? H_ACC : black ? RGB(4, 4, 6) : H_CREAM, 1u);
         h_cat(b, j6_chord_name(set, k));
         b[9] = 0;
-        h_text(x + 36, y + 2, b, fg, bg);
+        h_text(x + 36, y + 2, b, next ? H_OK : fg, bg);
+        if (next) {
+            h_frame(x, y, 111, 20, H_OK);
+            cv_rect(x + 105, y + 7, 4, 6, H_OK);
+        }
     }
 }
 static uint32_t key_chords(void)
 {
     uint32_t h = 2166136261u;
     h = h_mix(h, (uint32_t)j6_engine_get(J6_P_CHORD_SET));
-    h = h_mix(h, st.chord);
+    h = h_mix(h, st.chord | ((uint32_t)j6_engine_get(J6_P_COMPASS) << 1));
     return h_mix(h, st.chord ? st.last_chord : 0xFFu);
 }
 

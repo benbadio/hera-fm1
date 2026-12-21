@@ -109,6 +109,65 @@ const char *j6_chord_genre(uint32_t set)
     return &j6c_genre_pool[j6c_genre_off[g]];
 }
 
+uint16_t j6_chord_suggest(uint32_t set, uint32_t from_idx, uint32_t max_hints)
+{
+    uint8_t a[J6_CHORD_NOTES], b[J6_CHORD_NOTES];
+    int32_t score[J6_CHORDS];
+    uint32_t na, ma = 0, i, j, k, c;
+    uint16_t mask = 0;
+    if (set >= J6_CHORD_SETS || from_idx >= J6_CHORDS || max_hints == 0u) return 0;
+    if (max_hints > J6_CHORDS - 1u) max_hints = J6_CHORDS - 1u;
+    na = j6_chord_raw(set, from_idx, a);
+    if (na == 0u) return 0;
+    for (i = 0; i < na; i++) ma |= 1u << (a[i] % 12u);
+    for (c = 0; c < J6_CHORDS; c++) {
+        uint32_t nb, mb = 0, shared = 0, iv;
+        int32_t sc = 0, dist = 0;
+        if (c == from_idx) {
+            score[c] = -100000;
+            continue;
+        }
+        nb = j6_chord_raw(set, c, b);
+        if (nb == 0u) {
+            score[c] = -100000;
+            continue;
+        }
+        for (i = 0; i < nb; i++) mb |= 1u << (b[i] % 12u);
+        for (i = 0; i < 12u; i++)
+            if ((ma & mb) & (1u << i)) shared++;
+        if (shared == 1u || shared == 2u) sc += (int32_t)(shared * 20u);
+        else if (shared >= 3u) sc += 12;
+        iv = ((uint32_t)(b[0] % 12u) + 12u - (uint32_t)(a[0] % 12u)) % 12u;
+        if (iv == 5u) sc += 30;                  /* V->I / I->IV / ii->V */
+        else if (iv == 7u) sc += 24;             /* I->V / IV->I */
+        else if (iv == 3u || iv == 9u) sc += 18; /* relative mediant / submediant */
+        else if (iv == 2u || iv == 10u) sc += 14;/* diatonic step */
+        for (i = 0; i < nb; i++) {
+            int32_t best = 127;
+            for (j = 0; j < na; j++) {
+                int32_t d = (int32_t)b[i] - (int32_t)a[j];
+                if (d < 0) d = -d;
+                if (d < best) best = d;
+            }
+            dist += best;
+        }
+        score[c] = sc - dist;
+    }
+    for (k = 0; k < max_hints; k++) {
+        int32_t best_sc = -99999;
+        uint32_t best_c = J6_CHORDS;
+        for (c = 0; c < J6_CHORDS; c++) {
+            if ((mask & (1u << c)) || c == from_idx) continue;
+            if (score[c] > best_sc) {
+                best_sc = score[c];
+                best_c = c;
+            }
+        }
+        if (best_c < J6_CHORDS) mask |= (uint16_t)(1u << best_c);
+    }
+    return mask;
+}
+
 /* C-1: C4 = 60, so 0 is C-1 and 127 is G9; "--" above 127 */
 void j6_note_name(uint32_t note, char buf[5])
 {

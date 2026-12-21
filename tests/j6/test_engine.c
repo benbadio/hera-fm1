@@ -1914,6 +1914,18 @@ static void test_owner_decisions(void)
     apply();
 }
 
+static void test_compass_setting(void)
+{
+    eng();
+    CHECK_EQ(j6_engine_get(J6_P_COMPASS), 1);
+    j6_engine_set(J6_P_COMPASS, 0);
+    apply();
+    CHECK_EQ(j6_engine_get(J6_P_COMPASS), 0);
+    j6_engine_set(J6_P_COMPASS, 1);
+    apply();
+    CHECK_EQ(j6_engine_get(J6_P_COMPASS), 1);
+}
+
 int main(void)
 {
     RUN(test_chord_key_block_chord);
@@ -1944,5 +1956,6 @@ int main(void)
     RUN(test_pattern_change_mid_pattern);
     RUN(test_delay_sync_engine);
     RUN(test_voice_sharing_render);
+    RUN(test_compass_setting);
     return j6t_report("engine");
 }

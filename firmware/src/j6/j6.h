@@ -581,6 +581,7 @@ typedef struct {
 } j6_global_t;                       /* 16 bytes */
 #define J6_OPT_HOLD_KEEP 0x01u       /* HoLd.E = KEEP: entering step edit leaves the HOLD latch on (D1) */
 #define J6_OPT_CHORD_RETRIG 0x02u    /* cHd.L = OFF: a chord change retriggers shared notes too (D3) */
+#define J6_OPT_COMPASS_OFF 0x04u     /* CoMP = OFF: hide harmonic next-chord compass hints */
 #define J6_GLOBAL_FORMAT 1u
 #define J6_GLOBAL_BYTES 32u          /* encoded size in storage (format byte + fields + zero padding) */
 
@@ -612,6 +613,8 @@ uint32_t j6_chord_notes(uint32_t set, int32_t key, int32_t oct, int32_t key_tr,
 
 const char *j6_chord_name(uint32_t set, uint32_t idx);   /* "Cadd9"; "" if out of range */
 const char *j6_chord_genre(uint32_t set);               /* "Pop"; "" if out of range */
+/* 12-bit mask of up to `max_hints` harmonically compatible follow-up chord keys in `set` from `from_idx`. */
+uint16_t j6_chord_suggest(uint32_t set, uint32_t from_idx, uint32_t max_hints);
 
 /* "C4", "F#3", "C-1" (C-1: C4 = 60) into buf; "--" for a note above 127 */
 void j6_note_name(uint32_t note, char buf[5]);
@@ -840,6 +843,7 @@ enum {
     J6_P_KEY,             /* KEY transpose -12..12 */
     J6_P_HOLDE,           /* HoLd.E: 0 = OFF (entering step edit releases HOLD), 1 = KEEP (D1) */
     J6_P_CHDL,            /* cHd.L: 1 = On (shared chord notes keep sounding), 0 = OFF retrigger (D3) */
+    J6_P_COMPASS,         /* harmonic next-chord LED & Chord Map guide: 1 = On, 0 = Off */
     /* panel state (not saved, HD-4) */
     J6_P_OCT,             /* octave -3..3 */
     J6_P_HOLD,            /* HOLD latch 0/1 (outside step edit) */
