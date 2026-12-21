@@ -125,7 +125,8 @@ static struct {
 #endif
 
 static struct {
-    uint8_t up, config, pend_addr, has_pend_addr, e0_tx, e0_zlp;
+    uint8_t up, pend_addr, has_pend_addr, e0_tx, e0_zlp;
+    volatile uint8_t config;
     const uint8_t *e0_src;
     uint16_t e0_left;
     uint32_t resets, setups, rx_pkts, tx_pkts, sof_seen, timeouts, no_sof;
@@ -560,9 +561,12 @@ static void ep0_service(void)
         uac_rate_set(UAC_RATE);                         /* a new configuration starts at 44.1 */
 #endif
         goto ack;
-    case 0x8008:
-        e0_send(&usb.config, 1, wlength);
+    case 0x8008: {
+        static uint8_t cfg;
+        cfg = usb.config;
+        e0_send(&cfg, 1, wlength);
         return;
+    }
     case 0x8000:
     case 0x8100:
     case 0x8200:
@@ -671,12 +675,23 @@ stall:
     sie_wr(S_CSR0, 0x60);
 }
 
+static void midi_in_rt(uint32_t st)
+{
+    if ((st == 0xF8u || st == 0xFAu || st == 0xFBu || st == 0xFCu || st == 0xFEu) && mi_w - mi_r < MQ) {
+        midi_in_q[mi_w % MQ] = 0xFu | st << 8;
+        RING_PUBLISH();
+        mi_w++;
+    }
+}
+
 /* SysEx assembly: only short commands matter here */
 static void sysex_byte(uint8_t b)
 {
     static const uint8_t UBOOT_KEY[6] = {0xF0, 0x22, 0x24, 0x35, 0x7D, 0xF7};
-    if (b >= 0xF8u)
-        return;                                        /* realtime may occur anywhere in SysEx */
+    if (b >= 0xF8u) {
+        midi_in_rt(b);
+        return;                                        /* realtime may occur anywhere in SysEx (or CIN 5) */
+    }
     if ((b & 0x80u) && b != 0xF0u && b != 0xF7u) {
         usb.sx_on = 0;
 #if FELUCCA_OTA
@@ -743,12 +758,8 @@ static void midi_in_event(uint32_t pkt)
         sx_collect = 0;
 #endif
     }
-    if (cin == 0xFu && (st == 0xF8u || st == 0xFAu || st == 0xFBu || st == 0xFCu)) {   /* clock, transport */
-        if (mi_w - mi_r < MQ) {
-            midi_in_q[mi_w % MQ] = 0xFu | st << 8;
-            RING_PUBLISH();
-            mi_w++;
-        }
+    if (cin == 0xFu && (st == 0xF8u || st == 0xFAu || st == 0xFBu || st == 0xFCu || st == 0xFEu)) {   /* clock, transport, active sensing */
+        midi_in_rt(st);
         return;
     }
     if (cin >= 8u && cin <= 0xEu && (st >> 4) == cin && !((pkt >> 16) & 0x80u) &&

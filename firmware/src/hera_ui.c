@@ -41,7 +41,7 @@ typedef struct {
     uint8_t force;                       /* redraw everything */
     uint8_t chord_key;                   /* last chord key 0..11 (for the map highlight), 0xFF none */
     uint32_t popup_until;                /* ms */
-    char popup[32];
+    char popup[40];
     uint8_t act_pct;                     /* a settings action being confirmed: 0..100 % of the hold */
     uint32_t key_top, key_body, key_bot, key_scope;
 } hera_ui_t;
@@ -187,11 +187,15 @@ static uint32_t knob_param(uint32_t k, uint32_t glo)   /* K1..K4 (0..3) -> J6_KN
 
 static void ui_popup(const char *label, const char *value)
 {
-    char *p = h_cat(ui.popup, label);
+    uint32_t n = 0, max = sizeof ui.popup - 1u;
+    const char *s;
+    for (s = label; s && *s && n < max; s++) ui.popup[n++] = *s;
     if (value && *value) {
-        p = h_cat(p, "  ");
-        h_cat(p, value);
+        if (n < max) ui.popup[n++] = ' ';
+        if (n < max) ui.popup[n++] = ' ';
+        for (s = value; *s && n < max; s++) ui.popup[n++] = *s;
     }
+    ui.popup[n] = 0;
     ui.popup_until = fm1_ms + 1200u;
 }
 
@@ -740,13 +744,14 @@ static void body_settings(void)
         cv_rect(2, y, 236, 21, cur ? H_PANEL2 : H_BG);
         if (cur) cv_rect(2, y, 3, 21, H_ACC);
         if (is_act(it->id)) {                  /* an action: held SAVE confirms, the row fills as you hold */
-            uint16_t bg = cur ? H_PANEL2 : H_BG;
+            uint16_t bg = cur ? H_PANEL2 : H_BG, rbg = bg;
             if (cur && ui.act_pct) {
                 cv_rect(5, y, (233 * (int32_t)ui.act_pct) / 100, 21, H_JRED);
                 bg = H_JRED;
+                rbg = ui.act_pct >= 65u ? H_JRED : H_PANEL2;
             }
             h_text(10, y + 3, it->label, H_TXT, bg);
-            h_text_r(232, y + 3, cur ? "hold SAVE" : "", cur ? H_JRED : H_DIM, bg);
+            h_text_r(232, y + 3, cur ? "hold SAVE" : "", cur ? (ui.act_pct ? H_TXT : H_JRED) : H_DIM, rbg);
             continue;
         }
         h_text(10, y + 3, it->label, H_TXT, cur ? H_PANEL2 : H_BG);
@@ -815,6 +820,7 @@ static uint32_t key_bottom(void)
     if (!pop) ui.popup_until = 0;
     h = h_mix(h, (uint32_t)pop | ui.glo << 1 | (uint32_t)(ui.page == PG_SETTINGS) << 2);
     if (pop) return h_mixs(h, ui.popup);
+    if (ui.page == PG_SETTINGS) return h_mix(h, ui.set_cursor);
     for (i = 0; i < 8u; i++) h = h_mix(h, (uint32_t)knobv[i]);
     return h;
 }
@@ -851,9 +857,10 @@ static void ui_draw(void)
     }
 }
 
+static void hera_save_globals(void);
 static void ui_page(uint32_t pg)
 {
-    if (ui.page == PG_SETTINGS && pg != PG_SETTINGS) j6_engine_save_globals();   /* PS-3: a menu is left */
+    if (ui.page == PG_SETTINGS && pg != PG_SETTINGS) hera_save_globals();   /* PS-3: a menu is left */
     ui.page = (uint8_t)pg;
     ui.force = 1;
 }

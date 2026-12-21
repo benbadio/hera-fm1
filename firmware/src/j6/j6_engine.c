@@ -1448,7 +1448,7 @@ static int32_t j6e_save_globals(void)
 }
 
 /* everything to its power-on state; load = read the store (else defaults) */
-static void j6e_setup(int16_t *fx_mem, uint32_t fx_len, uint32_t load)
+static void j6e_setup(int16_t *fx_mem, uint32_t fx_len, uint32_t load, uint32_t keep_busy)
 {
     uint32_t i;
     uint8_t buf[J6_PAT_BYTES];
@@ -1501,8 +1501,10 @@ static void j6e_setup(int16_t *fx_mem, uint32_t fx_len, uint32_t load)
     j6e_select(j6e_s.g.pattern);               /* stopped: PATTERN now, which loads the pattern */
     j6e_s.booting = 0;
     j6e_s.g_dirty = 0;
-    j6e_s.busy = 0;
-    J6E_PUBLISH();
+    if (!keep_busy) {
+        j6e_s.busy = 0;
+        J6E_PUBLISH();
+    }
 }
 
 void j6_engine_init(int16_t *fx_mem, uint32_t fx_len, const j6_store_t *store)
@@ -1514,7 +1516,7 @@ void j6_engine_init(int16_t *fx_mem, uint32_t fx_len, const j6_store_t *store)
         j6e_zero(&j6e_s.store, sizeof j6e_s.store);
         j6e_s.have_store = 0;
     }
-    j6e_setup(fx_mem, fx_len, 1);
+    j6e_setup(fx_mem, fx_len, 1, 0);
 }
 
 int32_t j6_engine_write(uint32_t all)
@@ -1579,8 +1581,7 @@ void j6_engine_factory_reset(void)
     if (!j6e_s.inited) return;
     j6e_s.busy = 1;
     J6E_PUBLISH();
-    j6e_setup(j6e_s.fx, j6e_s.fx_len, 0);
-    j6e_s.busy = 1;
+    j6e_setup(j6e_s.fx, j6e_s.fx_len, 0, 1);
     for (i = 0; i < J6_PATTERNS; i++) (void)j6e_save_pattern(i);
     (void)j6e_save_globals();
     j6e_s.busy = 0;

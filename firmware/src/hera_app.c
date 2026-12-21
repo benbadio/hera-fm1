@@ -28,6 +28,11 @@
 #include "hera_wordmark.h"
 #include "platform.c"
 
+#ifndef DINGHY_HOST
+#define J6E_PUBLISH() RING_PUBLISH()
+#define J6E_SEQ_SECTION __attribute__((section(".pool")))
+#endif
+
 #include "j6/j6_chord.c"
 #include "j6/j6_phrase.c"
 #include "j6/j6_phrase_held.c"
@@ -42,11 +47,75 @@
 
 static int16_t hera_fx[J6_FX_MEM_LEN] __attribute__((section(".pool")));
 
+#ifndef DINGHY_HOST
+static volatile uint8_t flash_mute_req;   /* 0 = normal, 1 = ramp down, 2 = silent */
+static int32_t flash_gain_q12 = 4096;
+static void hera_flash_mute(void)
+{
+    j6_status_t st;
+    uint32_t t0;
+    j6_engine_status(&st);
+    if (!st.voices && st.fx_idle) return;
+    t0 = fm1_ms;
+    flash_mute_req = 1;
+    RING_PUBLISH();
+    while (flash_mute_req != 2u && (uint32_t)(fm1_ms - t0) < 20u)
+        fm1_wdt_feed();
+}
+static void hera_flash_unmute(void)
+{
+    if (flash_mute_req) {
+        flash_mute_req = 0;
+        RING_PUBLISH();
+    }
+}
+#else
+static void hera_flash_mute(void) {}
+static void hera_flash_unmute(void) {}
+#endif
+
+static void hera_save_globals(void)
+{
+    hera_flash_mute();
+    j6_engine_save_globals();
+    hera_flash_unmute();
+}
+
 /* ---- audio (the ISR): the engine renders, the scope samples it --------------------------------- */
 static void app_audio(int32_t *out, uint32_t n)
 {
     uint32_t i, w = scope_w;
+#ifndef DINGHY_HOST
+    if (flash_mute_req == 2u) {
+        flash_gain_q12 = 0;
+        return;                           /* platform.c already zeroed out */
+    }
+#endif
     j6_engine_render(out, n);
+#ifndef DINGHY_HOST
+    if (flash_mute_req == 1u) {
+        int32_t g = flash_gain_q12;
+        int32_t step = n ? (g + (int32_t)n - 1) / (int32_t)n : g;
+        for (i = 0; i < n; i++) {
+            g = g > step ? g - step : 0;
+            out[2u * i] = (out[2u * i] * g) >> 12;
+            out[2u * i + 1u] = (out[2u * i + 1u] * g) >> 12;
+        }
+        flash_gain_q12 = 0;
+        RING_PUBLISH();
+        flash_mute_req = 2;
+    } else if (flash_gain_q12 < 4096) {
+        int32_t g = flash_gain_q12;
+        int32_t step = n ? (4096 - g + (int32_t)n - 1) / (int32_t)n : 4096;
+        for (i = 0; i < n; i++) {
+            g += step;
+            if (g > 4096) g = 4096;
+            out[2u * i] = (out[2u * i] * g) >> 12;
+            out[2u * i + 1u] = (out[2u * i + 1u] * g) >> 12;
+        }
+        flash_gain_q12 = g;
+    }
+#endif
     for (i = 0; i < n; i += 4u) {
         int32_t v = (out[2u * i] + out[2u * i + 1u]) >> 1;
         scope[w] = (int16_t)(v > 32767 ? 32767 : v < -32767 ? -32767 : v);
@@ -96,27 +165,72 @@ static int hs_erase(uint32_t off)
 static int hs_write(uint32_t off, const void *p, uint32_t n) { return fl_write(off, p, n); }
 #endif
 
+static uint8_t store_tmp[J6_PAT_BYTES + 16u];
+
+static int store_is_ff(const uint8_t *p, uint32_t n)
+{
+    uint32_t i;
+    for (i = 0; i < n; i++)
+        if (p[i] != 0xFFu) return 0;
+    return 1;
+}
+
 static int store_read(void *ctx, uint32_t slot, uint8_t *buf, uint32_t len)
 {
-    uint32_t h[3], off = APP_STORE_LO + slot * 0x1000u;
+    uint32_t h[3], base = APP_STORE_LO + slot * 0x1000u, rec = (12u + len + 3u) & ~3u, pos;
+    int found = 0;
     (void)ctx;
-    if (!flash_ok || slot > J6_SLOT_GLOBAL || len > 4096u - sizeof h) return -1;
-    if (hs_read(off, h, sizeof h) || h[0] != HERA_MAGIC || h[1] != len) return -1;
-    if (hs_read(off + sizeof h, buf, len) || crc32(buf, len) != h[2]) return -1;
-    return 0;
+    if (!flash_ok || slot > J6_SLOT_GLOBAL || !len || len > J6_PAT_BYTES || rec > sizeof store_tmp) return -1;
+    for (pos = 0; pos + rec <= 4096u; pos += rec) {
+        if (hs_read(base + pos, h, sizeof h)) return found ? 0 : -1;
+        if (h[0] == 0xFFFFFFFFu && h[1] == 0xFFFFFFFFu && h[2] == 0xFFFFFFFFu) break;
+        if (h[0] == HERA_MAGIC && h[1] == len &&
+            hs_read(base + pos + sizeof h, store_tmp, len) == 0 &&
+            crc32(store_tmp, len) == h[2]) {
+            memcpy(buf, store_tmp, len);
+            found = 1;
+        }
+    }
+    return found ? 0 : -1;
 }
 static int store_write(void *ctx, uint32_t slot, const uint8_t *buf, uint32_t len)
 {
-    uint32_t h[3], off = APP_STORE_LO + slot * 0x1000u;
+    uint32_t h[3], base = APP_STORE_LO + slot * 0x1000u, rec = (12u + len + 3u) & ~3u, pos;
+    uint32_t crc, last_pos = 4096u, last_crc = 0, next_pos = 0;
     int rc;
     (void)ctx;
-    if (!flash_ok || slot > J6_SLOT_GLOBAL || len > 4096u - sizeof h) return -1;
+    if (!flash_ok || slot > J6_SLOT_GLOBAL || !len || len > J6_PAT_BYTES || rec > sizeof store_tmp) return -1;
+#ifndef DINGHY_HOST
+    fm1_wdt_feed();
+#endif
+    crc = crc32(buf, len);
+    for (pos = 0; pos + rec <= 4096u; pos += rec) {
+        if (hs_read(base + pos, h, sizeof h)) break;
+        if (h[0] == 0xFFFFFFFFu && h[1] == 0xFFFFFFFFu && h[2] == 0xFFFFFFFFu) break;
+        if (h[0] == HERA_MAGIC && h[1] == len) {
+            last_pos = pos;
+            last_crc = h[2];
+        }
+        next_pos = pos + rec;
+    }
+    /* Already stored with identical contents: avoid unnecessary flash wear and erase latency. */
+    if (last_pos < 4096u && last_crc == crc &&
+        hs_read(base + last_pos + sizeof h, store_tmp, len) == 0 &&
+        memcmp(store_tmp, buf, len) == 0)
+        return 0;
+    /* Append into the next erased slot when available; erase the sector only when full or dirty. */
+    if (next_pos + rec > 4096u || hs_read(base + next_pos, store_tmp, rec) != 0 || !store_is_ff(store_tmp, rec)) {
+        if ((rc = hs_erase(base)) != 0) return rc;
+#ifndef DINGHY_HOST
+        fm1_wdt_feed();
+#endif
+        next_pos = 0;
+    }
     h[0] = HERA_MAGIC;
     h[1] = len;
-    h[2] = crc32(buf, len);
-    if ((rc = hs_erase(off)) != 0) return rc;
-    if ((rc = hs_write(off + sizeof h, buf, len)) != 0) return rc;
-    return hs_write(off, h, sizeof h);           /* the header last: a cut write stays invalid */
+    h[2] = crc;
+    if ((rc = hs_write(base + next_pos + sizeof h, buf, len)) != 0) return rc;
+    return hs_write(base + next_pos, h, sizeof h);   /* the header last: a cut write stays invalid */
 }
 static const j6_store_t hera_store = {store_read, store_write, NULL};
 
@@ -327,7 +441,9 @@ static void buttons(const j6_status_t *s)
                 j6_engine_cmd(J6_CMD_PATTERN_CLEAR, 0);
                 ui_popup("Pattern cleared", "SAVE to keep it");
             } else {
+                hera_flash_mute();
                 j6_engine_factory_reset();
+                hera_flash_unmute();
                 ui.seq_page = 0;
                 ui.set_cursor = 1;
                 ui.set_top = 0;
@@ -337,8 +453,12 @@ static void buttons(const j6_status_t *s)
     }
     if ((pr & BTN(BTN_SAVE)) && !(ui.page == PG_SETTINGS && is_act(SET_ITEMS[ui.set_cursor].id))) {
         char b[12];
+        int32_t rc;
         h_pat(b, s->pattern);
-        if (j6_engine_write(ui.glo ? 1u : 0u) == 0) ui_popup(ui.glo ? "Saved" : "Saved", ui.glo ? "all patterns" : b);
+        hera_flash_mute();
+        rc = j6_engine_write(ui.glo ? 1u : 0u);
+        hera_flash_unmute();
+        if (rc == 0) ui_popup(ui.glo ? "Saved" : "Saved", ui.glo ? "all patterns" : b);
         else ui_popup("Save failed", "");
     }
     if (pr & (BTN(BTN_OCT_DOWN) | BTN(BTN_OCT_UP))) {
@@ -462,6 +582,12 @@ static void hera_step(void)
         j6_engine_midi_in(J6_PORT_USB, a, b, c);
     while (j6_engine_midi_out(&a, &b, &c))
         midi_send(a, b, c);
+#ifndef DINGHY_HOST
+    {
+        int32_t usbd = j6_engine_get(J6_P_USBD);
+        uac_gain_q12 = usbd ? (usbd * usbd * 4096 + 16128) / 16129 : -1;
+    }
+#endif
     j6_engine_poll();
     if ((int32_t)(fm1_ms - t_led) >= 20) {
         t_led = fm1_ms;

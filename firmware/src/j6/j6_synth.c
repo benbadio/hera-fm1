@@ -141,6 +141,8 @@ int32_t j6_synth_get(const j6_synth_t *s, uint32_t param)
 static void j6y_voice_begin(j6_synth_t *s, struct j6y_voice *v)
 {
     v->f[0] = v->f[1] = v->f[2] = v->f[3] = 0;
+    v->hp = 0;
+    v->bb = 0;
     v->env = 0;
     v->amp = 0;
     v->stage = J6Y_ST_ATTACK;
@@ -240,6 +242,8 @@ void j6_synth_panic(j6_synth_t *s)
     for (i = 0; i < J6_VOICES; i++) {
         struct j6y_voice *v = &s->v[i];
         v->f[0] = v->f[1] = v->f[2] = v->f[3] = 0;
+        v->hp = 0;
+        v->bb = 0;
         v->env = 0;
         v->amp = 0;
         v->stage = J6Y_ST_IDLE;
@@ -352,15 +356,16 @@ static void j6y_ladder_coef(struct j6y_ladder *c, int32_t g_q12, uint32_t res)
 }
 static int32_t j6y_ladder_tick(const struct j6y_ladder *c, int32_t x, int32_t *s)
 {
-    int64_t in = (int64_t)j6_clamp(x, -131072, 131072) * 4096, S, y, u;
+    int32_t in = j6_clamp(x, -131072, 131072) * 4096, S, y;
+    int64_t u;
     int32_t G = c->G, uq, v, j;
-    in += (in * c->k) >> 13;             /* x (1 + k / 2) */
-    S = (((int64_t)G * s[0]) >> 16) + s[1];
-    S = (((int64_t)G * S) >> 16) + s[2];
-    S = (((int64_t)G * S) >> 16) + s[3];
-    S = ((int64_t)c->H * S) >> 16;
-    y = (((((int64_t)c->G4 * in) >> 16) + S) * c->inv) >> 16;
-    u = in - ((c->k * y) >> 12);
+    in += (int32_t)(((int64_t)in * c->k) >> 13);   /* x (1 + k / 2) */
+    S = (int32_t)(((int64_t)G * s[0]) >> 16) + s[1];
+    S = (int32_t)(((int64_t)G * S) >> 16) + s[2];
+    S = (int32_t)(((int64_t)G * S) >> 16) + s[3];
+    S = (int32_t)(((int64_t)c->H * S) >> 16);
+    y = (int32_t)(((int64_t)((int32_t)(((int64_t)c->G4 * in) >> 16) + S) * c->inv) >> 16);
+    u = (int64_t)in - (((int64_t)c->k * y) >> 12);
     {
         int64_t h = u >> 13;
         if (h <= -65536 || h >= 65536)
@@ -385,7 +390,7 @@ static int32_t j6y_blep(uint32_t p, uint32_t rsh, uint32_t rcp)
 static void j6y_voice_chunk(j6_synth_t *s, struct j6y_voice *v, int32_t *mix)
 {
     const j6_sound_t *snd = s->snd;
-    int32_t env = v->env, amp0 = v->amp, amp1, ddiff, acc = 0, cut, g, gain_in, gsaw, gpul, gsub, gnz;
+    int32_t env = v->env, amp0 = v->amp, amp1, ddiff, acc = 0, cut, g, gsaw, gpul, gsub, gnz;
     uint32_t i, res = (uint32_t)s->param[J6_SP_RESO], idx, fr;
     uint32_t ph = v->ph, inc = v->inc, rcp = v->rcp, rsh = v->rsh;
     uint32_t ph2 = v->ph2, inc2 = v->inc2, rcp2 = v->rcp2, rsh2 = v->rsh2;
@@ -414,7 +419,6 @@ static void j6y_voice_chunk(j6_synth_t *s, struct j6y_voice *v, int32_t *mix)
     fr = (uint32_t)cut & 255u;
     g = j6y_cut_g[idx] + (((j6y_cut_g[idx + 1u] - j6y_cut_g[idx]) * (int32_t)fr) >> 8);
     j6y_ladder_coef(&lad, g >> 8, res);   /* g Q20 -> Q12 */
-    gain_in = 256;                       /* (the ladder keeps its own passband: x (1 + k / 2)) */
 
     gsaw = s->g_saw;
     gpul = s->g_pulse;
@@ -471,7 +475,7 @@ static void j6y_voice_chunk(j6_synth_t *s, struct j6y_voice *v, int32_t *mix)
             hp += ((x - hp) * (hpf == 2u ? 1120 : 3360)) >> 15;
             x -= hp;
         }
-        x = j6y_ladder_tick(&lad, (x * gain_in) >> 8, f);
+        x = j6y_ladder_tick(&lad, x, f);
         o = j6_clamp(x, -J6Y_VOICE_CLIP, J6Y_VOICE_CLIP);
         acc += ddiff;
         a = amp0 + (acc >> J6Y_CR_SHIFT);   /* linear ramp, exactly amp1 at the last sample, never below */
