@@ -2201,6 +2201,45 @@ static void test_midi_chord_brain(void)
     CHECK_EQ(mo_count(0xB0, 74, 0), 0u);                   /* no echo loop */
 }
 
+static void test_step_delete_and_undo(void)
+{
+    eng();
+    /* Enter notes on steps 0 and 1 */
+    j6_engine_cmd(J6_CMD_STEP_SELECT, 0);
+    apply();
+    key_tap(0);                                            /* C4 = 60 in step 0 */
+    j6_engine_cmd(J6_CMD_STEP_SELECT, 1);
+    apply();
+    key_tap(4);                                            /* E4 = 64 in step 1 */
+    CHECK_EQ(j6_engine_pattern(0)->step[0].note[0], 60u);
+    CHECK_EQ(j6_engine_pattern(0)->step[1].note[0], 64u);
+    CHECK_EQ(j6_engine_pattern(0)->last, 8u);
+    /* Delete step 0: step 1 shifts into step 0, last becomes 7 */
+    j6_engine_cmd(J6_CMD_STEP_SELECT, 0);
+    j6_engine_cmd(J6_CMD_STEP_DELETE, 0);
+    apply();
+    CHECK_EQ(j6_engine_pattern(0)->step[0].note[0], 64u);
+    CHECK_EQ(j6_engine_pattern(0)->last, 7u);
+    /* Undo restores step 0 = 60, step 1 = 64, last = 8 */
+    j6_engine_cmd(J6_CMD_UNDO, 0);
+    apply();
+    CHECK_EQ(j6_engine_pattern(0)->step[0].note[0], 60u);
+    CHECK_EQ(j6_engine_pattern(0)->step[1].note[0], 64u);
+    CHECK_EQ(j6_engine_pattern(0)->last, 8u);
+    /* Second Undo acts as Redo */
+    j6_engine_cmd(J6_CMD_UNDO, 0);
+    apply();
+    CHECK_EQ(j6_engine_pattern(0)->step[0].note[0], 64u);
+    CHECK_EQ(j6_engine_pattern(0)->last, 7u);
+    /* Clear pattern + Undo recovers everything */
+    j6_engine_cmd(J6_CMD_PATTERN_CLEAR, 0);
+    apply();
+    CHECK_EQ(j6_engine_pattern(0)->step[0].note[0], J6_NO_NOTE);
+    j6_engine_cmd(J6_CMD_UNDO, 0);
+    apply();
+    CHECK_EQ(j6_engine_pattern(0)->step[0].note[0], 64u);
+}
+
 int main(void)
 {
     RUN(test_chord_key_block_chord);
@@ -2239,5 +2278,6 @@ int main(void)
     RUN(test_phrase_studio_and_prob);
     RUN(test_sound_designer_engine);
     RUN(test_midi_chord_brain);
+    RUN(test_step_delete_and_undo);
     return j6t_report("engine");
 }

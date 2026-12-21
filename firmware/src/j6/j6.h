@@ -767,6 +767,7 @@ void j6_step_set_phrase(j6_pattern_t *p, uint32_t step, uint32_t phrase);
 uint32_t j6_step_prob_pct(const j6_step_t *s);
 void j6_step_set_prob(j6_pattern_t *p, uint32_t step, uint32_t pct);
 void j6_pattern_insert(j6_pattern_t *p, uint32_t step);  /* SQ-42 INSR */
+void j6_pattern_delete_step(j6_pattern_t *p, uint32_t step); /* inverse of INSR: pull later steps left */
 void j6_pattern_dupl(j6_pattern_t *p);                   /* SQ-43 DUPL */
 void j6_pattern_set_last(j6_pattern_t *p, uint32_t last); /* clamped to 1..64 */
 void j6_pattern_page(j6_pattern_t *p, uint32_t page);    /* SQ-5: choosing page 0..7 may raise last */
@@ -944,10 +945,12 @@ enum {
     J6_CMD_STEP_COPY,     /* SQ-40 */
     J6_CMD_STEP_PASTE,    /* SQ-41 */
     J6_CMD_STEP_INSERT,   /* SQ-42 */
+    J6_CMD_STEP_DELETE,   /* remove step and pull later steps left */
     J6_CMD_PATTERN_DUPL,  /* SQ-43 */
     J6_CMD_PATTERN_CLEAR, /* SQ-44 (after ENTER) */
     J6_CMD_PATTERN_INIT,  /* SQ-46 (after ENTER) */
     J6_CMD_PATTERN_COPY,  /* arg = destination pattern: SQ-45, saved to storage by j6_engine_poll() */
+    J6_CMD_UNDO,          /* swap current pattern with 1-level undo snapshot (acts as undo/redo) */
     J6_CMD_PANIC,         /* all notes off now, latch off, effects cleared */
     J6_CMD_COUNT
 };

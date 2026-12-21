@@ -273,6 +273,17 @@ void j6_pattern_insert(j6_pattern_t *p, uint32_t step)
     p->last = (uint8_t)(last > J6_STEPS ? J6_STEPS : last);
 }
 
+/* Inverse of INSR: remove `step`, pull later steps one earlier, clear step 64, last - 1 (min 1) */
+void j6_pattern_delete_step(j6_pattern_t *p, uint32_t step)
+{
+    uint32_t i, last;
+    if (!p || step >= J6_STEPS) return;
+    for (i = step; i + 1u < J6_STEPS; i++) p->step[i] = p->step[i + 1u];
+    j6_step_clear(&p->step[J6_STEPS - 1u]);
+    last = j6s_last(p);
+    if (last > 1u && step < last) p->last = (uint8_t)(last - 1u);
+}
+
 /* SQ-43 DUPL: steps 1..last copied to last+1..2*last, stopping at step 64; last doubles (at most 64) */
 void j6_pattern_dupl(j6_pattern_t *p)
 {

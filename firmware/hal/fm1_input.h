@@ -373,7 +373,7 @@ static void fm1_led_key(uint32_t id, int on)
             }
 }
 
-/* Dim glow layer for key id (~1/24 brightness) */
+/* Dim glow layer for key id (~1/24 brightness, used for SQ-14 out-of-octave step notes) */
 static void fm1_led_key_dim(uint32_t id, int on)
 {
     uint32_t p, r;
