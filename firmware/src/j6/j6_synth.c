@@ -51,15 +51,13 @@ static void j6y_pitch(const j6_synth_t *s, struct j6y_voice *v)
 
 /* ---- the sound's oscillator mix ------------------------------------------------------------------ */
 
-void j6y_sound_load(j6_synth_t *s, const j6_sound_t *p)
+static void j6y_apply_mix(j6_synth_t *s)
 {
+    const j6_sound_t *p = &s->cur_snd;
     uint32_t saw = j6y_u7(p->saw), pul = j6y_u7(p->pulse), sub = j6y_u7(p->sub), nz = j6y_u7(p->noise);
     uint32_t sum = saw + pul + sub + nz, den = sum > 127u ? sum : 127u;
     uint32_t pw = j6y_u7(p->pw), dev = pw > 64u ? pw - 64u : 64u - pw;
-    uint32_t i, k;
-    s->snd = p;
-    for (k = 0; k < J6_KNOBS; k++) s->param[k] = (int32_t)j6y_u7(p->knob[k]);   /* SD-3 */
-    /* the four gains add up to at most 1: the mix never exceeds one oscillator's full scale */
+    uint32_t i;
     s->g_saw = (int32_t)(saw * 32768u / den);
     s->g_pulse = (int32_t)(pul * 32768u / den);
     s->g_sub = (int32_t)(sub * 32768u / den);
@@ -69,6 +67,31 @@ void j6y_sound_load(j6_synth_t *s, const j6_sound_t *p)
     s->lvl_q15 = (int32_t)(j6y_u7(p->level) * (uint32_t)J6Y_VOICE_FS / 127u);
     for (i = 0; i < J6_VOICES; i++)
         if (s->v[i].stage != J6Y_ST_IDLE && s->v[i].stage != J6Y_ST_FADE) j6y_pitch(s, &s->v[i]);
+}
+
+void j6y_sound_load(j6_synth_t *s, const j6_sound_t *p)
+{
+    uint32_t k, chm = (p->flags & J6_SND_CHMODE_MASK) >> J6_SND_CHMODE_SHIFT;
+    s->snd = p;
+    s->cur_snd = *p;
+    for (k = 0; k < J6_KNOBS; k++) s->param[k] = (int32_t)j6y_u7(p->knob[k]);   /* SD-3 */
+    s->param[J6_SP_SAW] = (int32_t)j6y_u7(p->saw);
+    s->param[J6_SP_PULSE] = (int32_t)j6y_u7(p->pulse);
+    s->param[J6_SP_PW] = (int32_t)j6y_u7(p->pw);
+    s->param[J6_SP_SUB] = (int32_t)j6y_u7(p->sub);
+    s->param[J6_SP_NOISE] = (int32_t)j6y_u7(p->noise);
+    s->param[J6_SP_DECAY] = (int32_t)j6y_u7(p->decay);
+    s->param[J6_SP_SUSTAIN] = (int32_t)j6y_u7(p->sustain);
+    s->param[J6_SP_ENV_AMT] = (int32_t)j6y_u7(p->env_amt);
+    s->param[J6_SP_KEY_TRACK] = (int32_t)j6y_u7(p->key_track);
+    s->param[J6_SP_DETUNE] = (int32_t)j6y_u7(p->detune);
+    s->param[J6_SP_HPF] = (int32_t)((p->flags & J6_SND_HPF_MASK) >> J6_SND_HPF_SHIFT);
+    s->param[J6_SP_CHORUS] = (p->flags & J6_SND_CHORUS) ? (int32_t)(chm > 2u ? 3u : chm + 1u) : 0;
+    s->param[J6_SP_LFO_RATE] = 48;
+    s->param[J6_SP_LFO_PWM] = 0;
+    s->param[J6_SP_LFO_VCF] = 0;
+    s->param[J6_SP_LFO_PITCH] = 0;
+    j6y_apply_mix(s);
     j6y_fx_params(s);
 }
 
@@ -112,7 +135,11 @@ void j6_synth_set(j6_synth_t *s, uint32_t param, int32_t v)
     case J6_SP_TUNE10:
         v = j6_clamp(v, (int32_t)J6_TUNE10_MIN, (int32_t)J6_TUNE10_MAX);
         break;
-    default:                             /* the 8 knobs and vOL */
+    case J6_SP_HPF:
+    case J6_SP_CHORUS:
+        v = j6_clamp(v, 0, 3);
+        break;
+    default:                             /* the 8 knobs, vOL, Sound Designer & LFO */
         v = j6_clamp(v, 0, 127);
         break;
     }
@@ -127,6 +154,28 @@ void j6_synth_set(j6_synth_t *s, uint32_t param, int32_t v)
     } else if (param == J6_SP_DLY_TIME || param == J6_SP_DLY_SYNC || param == J6_SP_TEMPO10 ||
                param == J6_SP_DLY_LEVEL || param == J6_SP_REV_LEVEL) {
         j6y_fx_params(s);
+    } else if (param >= J6_SP_SAW && param <= J6_SP_CHORUS) {
+        switch (param) {
+        case J6_SP_SAW: s->cur_snd.saw = (uint8_t)v; break;
+        case J6_SP_PULSE: s->cur_snd.pulse = (uint8_t)v; break;
+        case J6_SP_PW: s->cur_snd.pw = (uint8_t)v; break;
+        case J6_SP_SUB: s->cur_snd.sub = (uint8_t)v; break;
+        case J6_SP_NOISE: s->cur_snd.noise = (uint8_t)v; break;
+        case J6_SP_DECAY: s->cur_snd.decay = (uint8_t)v; break;
+        case J6_SP_SUSTAIN: s->cur_snd.sustain = (uint8_t)v; break;
+        case J6_SP_ENV_AMT: s->cur_snd.env_amt = (uint8_t)v; break;
+        case J6_SP_KEY_TRACK: s->cur_snd.key_track = (uint8_t)v; break;
+        case J6_SP_DETUNE: s->cur_snd.detune = (uint8_t)v; break;
+        case J6_SP_HPF:
+            s->cur_snd.flags = (uint8_t)((s->cur_snd.flags & ~J6_SND_HPF_MASK) | ((uint32_t)v << J6_SND_HPF_SHIFT));
+            break;
+        case J6_SP_CHORUS:
+            s->cur_snd.flags = (uint8_t)(s->cur_snd.flags & ~(J6_SND_CHORUS | J6_SND_CHMODE_MASK));
+            if (v > 0) s->cur_snd.flags = (uint8_t)(s->cur_snd.flags | J6_SND_CHORUS | ((uint32_t)(v - 1) << J6_SND_CHMODE_SHIFT));
+            break;
+        default: break;
+        }
+        j6y_apply_mix(s);
     }
 }
 
@@ -304,8 +353,8 @@ static int32_t j6y_env_step(const j6_synth_t *s, struct j6y_voice *v)
         }
         break;
     case J6Y_ST_DECAY:
-        tgt = (int32_t)j6y_u7(s->snd->sustain) * J6Y_SUS_K;
-        c = j6y_dec_c[j6y_u7(s->snd->decay)];
+        tgt = (int32_t)j6y_u7(s->cur_snd.sustain) * J6Y_SUS_K;
+        c = j6y_dec_c[j6y_u7(s->cur_snd.decay)];
         e = tgt + (int32_t)(((int64_t)(e - tgt) * c) >> 30);
         break;
     case J6Y_ST_RELEASE:
@@ -384,7 +433,7 @@ static int32_t j6y_blep(uint32_t p, uint32_t rsh, uint32_t rcp)
 
 static void j6y_voice_chunk(j6_synth_t *s, struct j6y_voice *v, int32_t *mix)
 {
-    const j6_sound_t *snd = s->snd;
+    const j6_sound_t *snd = &s->cur_snd;
     int32_t env = v->env, amp0 = v->amp, amp1, ddiff, acc = 0, cut, g, gain_in, gsaw, gpul, gsub, gnz;
     uint32_t i, res = (uint32_t)s->param[J6_SP_RESO], idx, fr;
     uint32_t ph = v->ph, inc = v->inc, rcp = v->rcp, rsh = v->rsh;
@@ -394,6 +443,19 @@ static void j6y_voice_chunk(j6_synth_t *s, struct j6y_voice *v, int32_t *mix)
     uint32_t hpf = (snd->flags & J6_SND_HPF_MASK) >> J6_SND_HPF_SHIFT;
     int32_t hp = v->hp, bb = v->bb;
     int32_t *f = v->f;
+    /* Juno LFO -> PWM and Pitch Vibrato (computed once per 16-frame chunk) */
+    if (s->param[J6_SP_LFO_PWM] > 0) {
+        int32_t pw_mod = (int32_t)j6y_u7(snd->pw) + (((s->lfo_val >> 9) * s->param[J6_SP_LFO_PWM]) >> 7);
+        uint32_t pw_c = (uint32_t)j6_clamp(pw_mod, 2, 125);
+        uint32_t dev = pw_c > 64u ? pw_c - 64u : 64u - pw_c;
+        pwo = 0x80000000u - dev * J6Y_PW_STEP;
+    }
+    if (s->param[J6_SP_LFO_PITCH] > 0) {
+        int32_t pm = ((s->lfo_val >> 7) * s->param[J6_SP_LFO_PITCH]) >> 5;   /* up to ~+-1024 / 16384 (~+-1 semi) */
+        inc = (uint32_t)(((int64_t)inc * (16384 + pm)) >> 14);
+        if (inc < 65536u) inc = 65536u;
+        if (det) inc2 = (uint32_t)(((int64_t)inc2 * (16384 + pm)) >> 14);
+    }
 
     /* envelope / steal fade, and the gain at the end of the chunk */
     if (v->stage == J6Y_ST_FADE) {
@@ -409,6 +471,8 @@ static void j6y_voice_chunk(j6_synth_t *s, struct j6y_voice *v, int32_t *mix)
     cut = (int32_t)j6y_cut_knob[s->param[J6_SP_CUTOFF]] +
           (((env >> 15) * ((int32_t)j6y_u7(snd->env_amt) - 64) * J6Y_ENV_CUT_Q8) >> 15) +
           ((int32_t)v->snote - 60) * (int32_t)j6y_u7(snd->key_track) * 2;
+    if (s->param[J6_SP_LFO_VCF] > 0)
+        cut += (int32_t)(((int64_t)s->lfo_val * s->param[J6_SP_LFO_VCF] * 48) >> 15);
     cut = j6_clamp(cut, 0, (int32_t)J6Y_CUT_NOTE_MAX * 256);
     idx = (uint32_t)cut >> 8;
     fr = (uint32_t)cut & 255u;
@@ -506,6 +570,13 @@ static void j6y_chunk(j6_synth_t *s, int32_t *out)
 {
     int32_t mono[J6_CR], lr[2u * J6_CR], v0, dv, acc = 0;
     uint32_t i, any = 0;
+    /* Juno LFO: triangle wave stepped once per J6_CR chunk */
+    {
+        uint32_t r = (uint32_t)s->param[J6_SP_LFO_RATE], tp;
+        s->lfo_ph += (r * r + 8u) * 1600u;
+        tp = s->lfo_ph >> 16;
+        s->lfo_val = tp < 32768u ? (int32_t)(tp << 1) - 32768 : 32767 - (int32_t)((tp - 32768u) << 1);
+    }
     for (i = 0; i < J6_CR; i++) mono[i] = 0;
     for (i = 0; i < J6_VOICES; i++)
         if (s->v[i].stage != J6Y_ST_IDLE) {

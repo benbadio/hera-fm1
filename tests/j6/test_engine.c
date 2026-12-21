@@ -1914,6 +1914,20 @@ static void test_owner_decisions(void)
     apply();
 }
 
+static void test_sound_designer_engine(void)
+{
+    eng();
+    j6_engine_set(J6_P_CHORUS, 0);
+    j6_engine_set(J6_P_HPF, 3);
+    j6_engine_set(J6_P_LFO_RATE, 90);
+    j6_engine_set(J6_P_LFO_VCF, 64);
+    apply();
+    CHECK_EQ(j6_engine_get(J6_P_CHORUS), 0);
+    CHECK_EQ(j6_engine_get(J6_P_HPF), 3);
+    CHECK_EQ(j6_engine_get(J6_P_LFO_RATE), 90);
+    CHECK_EQ(j6_engine_get(J6_P_LFO_VCF), 64);
+}
+
 int main(void)
 {
     RUN(test_chord_key_block_chord);
@@ -1944,5 +1958,6 @@ int main(void)
     RUN(test_pattern_change_mid_pattern);
     RUN(test_delay_sync_engine);
     RUN(test_voice_sharing_render);
+    RUN(test_sound_designer_engine);
     return j6t_report("engine");
 }

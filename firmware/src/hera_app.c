@@ -168,6 +168,8 @@ static void enc_presets(int32_t d, const j6_status_t *s)
         popup_num("Chord set", v + 1);
     } else if (pg == PG_SOUNDS) {              /* a sound a detent, GLO a bank */
         j6_engine_set(J6_P_SOUND, clampi(j6_engine_get(J6_P_SOUND) + d * (ui.glo ? 8 : 1), 0, (int32_t)J6_SOUNDS - 1));
+    } else if (pg == PG_SOUND_EDIT) {          /* switch DCO / ENV / LFO edit bank */
+        ui.snd_bank = (uint8_t)(((int32_t)ui.snd_bank + d + 30) % 3);
     } else if (pg == PG_PATTERNS) {
         int32_t q = s->queued != J6_NONE ? (int32_t)s->queued : (int32_t)s->pattern;   /* a pattern a detent, GLO a bank */
         j6_engine_cmd(J6_CMD_PATTERN, clampi(q + d * (ui.glo ? 8 : 1), 0, (int32_t)J6_PATTERNS - 1));
@@ -194,6 +196,15 @@ static void encoders(const j6_status_t *s)
                 j6_engine_set(id, j6_engine_get(id) + d * set_step(id));
                 set_popup_param(SET_ITEMS[ui.set_cursor].label, id);
             }
+            continue;
+        }
+        if (ui.page == PG_SOUND_EDIT) {
+            uint32_t row = se_row(), pid = SE_PARAM[row][k];
+            int32_t step = (pid == J6_P_HPF || pid == J6_P_CHORUS) ? 1 : 3;
+            int32_t mx = (pid == J6_P_HPF || pid == J6_P_CHORUS) ? 3 : 127;
+            int32_t v = clampi(j6_engine_get(pid) + d * step, 0, mx);
+            j6_engine_set(pid, v);
+            popup_num(SE_LABEL[row][k], v);
             continue;
         }
         {
@@ -312,7 +323,7 @@ static void buttons(const j6_status_t *s)
         else if (ui.page == PG_SEQ || ui.glo) ui_page(PG_PATTERNS);   /* SEQ again: the pattern grid */
         else ui_page(PG_SEQ);
     }
-    if (pr & BTN(BTN_LFO)) ui_page(PG_SOUNDS);
+    if (pr & BTN(BTN_LFO)) ui_page((ui.page == PG_SOUNDS || ui.glo) ? PG_SOUND_EDIT : PG_SOUNDS);
     if (pr & BTN(BTN_FX)) ui_page(PG_FX);
     if (pr & BTN(BTN_EDIT)) ui_page(ui.page == PG_SETTINGS ? PG_PLAY : PG_SETTINGS);
     {                                          /* the settings actions: hold SAVE to confirm (a tap does nothing there) */
@@ -391,7 +402,7 @@ static void leds(const j6_status_t *s)
     fm1_led_key(BTN_ENV, s->hold);
     fm1_led_key(BTN_HOME, ui.page == PG_PLAY);
     fm1_led_key(BTN_SEQ, ui.page == PG_SEQ || ui.page == PG_PATTERNS);
-    fm1_led_key(BTN_LFO, ui.page == PG_SOUNDS);
+    fm1_led_key(BTN_LFO, ui.page == PG_SOUNDS || ui.page == PG_SOUND_EDIT);
     fm1_led_key(BTN_FX, ui.page == PG_FX);
     fm1_led_key(BTN_EDIT, ui.page == PG_SETTINGS);
     fm1_led_key(BTN_GLO, ui.glo);

@@ -28,9 +28,9 @@
 #define H_BLACKKEY RGB(18, 18, 22)
 #define H_WHITEKEY RGB(52, 52, 62)
 
-enum { PG_PLAY = 0, PG_CHORDS, PG_PHRASE, PG_SEQ, PG_PATTERNS, PG_SOUNDS, PG_FX, PG_SETTINGS, PG_COUNT };
+enum { PG_PLAY = 0, PG_CHORDS, PG_PHRASE, PG_SEQ, PG_PATTERNS, PG_SOUNDS, PG_SOUND_EDIT, PG_FX, PG_SETTINGS, PG_COUNT };
 static const char *const PAGE_TITLE[PG_COUNT] = {"Play", "Chord map", "Phrase", "Sequencer", "Patterns",
-                                                 "Sounds", "Effects", "Settings"};
+                                                 "Sounds", "Sound edit", "Effects", "Settings"};
 
 typedef struct {
     uint8_t page;
@@ -38,6 +38,7 @@ typedef struct {
     uint8_t seq_page;                    /* sequencer page 0..3 (16 steps each) */
     uint8_t set_cursor;                  /* settings list cursor */
     uint8_t set_top;                     /* first visible settings row */
+    uint8_t snd_bank;                    /* Sound Edit bank 0..2: 0=DCO, 1=ENV, 2=LFO */
     uint8_t force;                       /* redraw everything */
     uint8_t chord_key;                   /* last chord key 0..11 (for the map highlight), 0xFF none */
     uint32_t popup_until;                /* ms */
@@ -323,6 +324,21 @@ static void draw_top(void)
     cv_blit(0, 0);
 }
 
+/* Sound Edit page: 3 banks x 4 knobs (plus GLO bank on DCO for Noise/Detune/HPF/Chorus) */
+static const uint16_t SE_PARAM[4][4] = {
+    {J6_P_SAW, J6_P_PULSE, J6_P_SUB, J6_P_PW},             /* 0: DCO */
+    {J6_P_DECAY, J6_P_SUSTAIN, J6_P_ENV_AMT, J6_P_KEY_TRACK}, /* 1: ENV */
+    {J6_P_LFO_RATE, J6_P_LFO_PWM, J6_P_LFO_VCF, J6_P_LFO_PITCH}, /* 2: LFO */
+    {J6_P_NOISE, J6_P_DETUNE, J6_P_HPF, J6_P_CHORUS},      /* 3: GLO+DCO (Mix/HPF/Chorus) */
+};
+static const char *const SE_LABEL[4][4] = {
+    {"Saw", "Pulse", "Sub", "PW"},
+    {"Decay", "Sust", "Env", "KTrk"},
+    {"Rate", "PWM", "VCF", "Pitch"},
+    {"Noise", "Detun", "HPF", "Chor"},
+};
+static uint32_t se_row(void) { return (ui.snd_bank == 0u && ui.glo) ? 3u : (ui.snd_bank % 3u); }
+
 static void draw_bottom(void)
 {
     uint32_t k;
@@ -342,6 +358,20 @@ static void draw_bottom(void)
         } else {
             h_text_c(120, 4, "PRESETS: choose   K1: change", H_DIM, H_BG, 1u);
             h_text_c(120, 22, "Leave the page to save", H_DIM, H_BG, 1u);
+        }
+        cv_blit(0, 200);
+        return;
+    }
+    if (ui.page == PG_SOUND_EDIT) {
+        uint32_t row = se_row();
+        for (k = 0; k < 4u; k++) {
+            int32_t x = (int32_t)k * 60;
+            uint32_t pid = SE_PARAM[row][k];
+            int32_t v = j6_engine_get(pid), mx = (pid == J6_P_HPF || pid == J6_P_CHORUS) ? 3 : 127;
+            cv_rect(x + 8, 1, 44, 2, row == 2u ? H_JORG : H_ACC);
+            h_text_c(x + 30, 4, SE_LABEL[row][k], ui.glo ? H_ACC : H_DIM, H_BG, 1u);
+            h_bar(x + 8, 26, 44, 6, v, mx, ui.glo ? H_ACC : H_TXT);
+            if (k) cv_rect(x, 4, 1, 32, H_LINE);
         }
         cv_blit(0, 200);
         return;
@@ -687,9 +717,40 @@ static void body_sounds(void)
         h_cat(p, j6_sounds[s].name);
         h_text(12, y + 1, b, now ? H_BG : H_TXT, bg);
     }
-    h_text(8, 162, "PRESETS: sound  +GLO: bank", H_DIM, H_BG);
+    h_text(8, 162, "PRESETS: sound  LFO: edit", H_DIM, H_BG);
 }
 static uint32_t key_sounds(void) { return h_mix(2166136261u, j6_engine_pattern(st.pattern)->sound); }
+
+static void body_sound_edit(void)
+{
+    static const char *const BNM[3] = {"DCO", "ENV", "LFO"};
+    static const char *const HPF_NM[4] = {"Flat", "Boost", "240Hz", "720Hz"};
+    static const char *const CH_NM[4] = {"Off", "I", "II", "I+II"};
+    const j6_pattern_t *pat = j6_engine_pattern(st.pattern);
+    uint32_t row = se_row(), i;
+    char b[32], *p;
+    for (i = 0; i < 3u; i++) h_pill(10 + (int32_t)i * 48, 4, BNM[i], i == ui.snd_bank, H_ACC);
+    h_text_r(230, 6, j6_sounds[pat->sound % J6_SOUNDS].name, H_TXT, H_BG);
+    for (i = 0; i < 4u; i++) {
+        uint32_t pid = SE_PARAM[row][i];
+        int32_t y = 32 + (int32_t)i * 30, v = j6_engine_get(pid);
+        int32_t mx = (pid == J6_P_HPF || pid == J6_P_CHORUS) ? 3 : 127;
+        h_text(10, y, SE_LABEL[row][i], H_DIM, H_BG);
+        h_bar(66, y + 4, 114, 8, v, mx, row == 2u ? H_JORG : H_ACC);
+        if (pid == J6_P_HPF) h_cat(b, HPF_NM[v & 3]);
+        else if (pid == J6_P_CHORUS) h_cat(b, CH_NM[v & 3]);
+        else { p = h_num(b, v); *p = 0; }
+        h_text_r(230, y, b, H_TXT, H_BG);
+    }
+    h_text(8, 160, ui.snd_bank == 0u ? "PRESETS: tab  +GLO:HPF/Chor" : "PRESETS: DCO/ENV/LFO  K1-K4", H_DIM, H_BG);
+}
+static uint32_t key_sound_edit(void)
+{
+    uint32_t h = 2166136261u, i, row = se_row();
+    h = h_mix(h, ui.snd_bank | (uint32_t)ui.glo << 4 | (uint32_t)j6_engine_pattern(st.pattern)->sound << 8);
+    for (i = 0; i < 4u; i++) h = h_mix(h, (uint32_t)j6_engine_get(SE_PARAM[row][i]));
+    return h;
+}
 
 static void body_fx(void)
 {
@@ -777,6 +838,7 @@ static void draw_body(void)
         case PG_SEQ: body_seq(); break;
         case PG_PATTERNS: body_patterns(); break;
         case PG_SOUNDS: body_sounds(); break;
+        case PG_SOUND_EDIT: body_sound_edit(); break;
         case PG_FX: body_fx(); break;
         default: body_settings(); break;
         }
@@ -794,6 +856,7 @@ static uint32_t key_body(void)
     case PG_SEQ: k = key_seq(); break;
     case PG_PATTERNS: k = key_patterns(); break;
     case PG_SOUNDS: k = key_sounds(); break;
+    case PG_SOUND_EDIT: k = key_sound_edit(); break;
     case PG_FX: k = key_fx(); break;
     default: k = key_settings(); break;
     }
@@ -813,8 +876,14 @@ static uint32_t key_bottom(void)
     uint32_t h = 2166136261u, i;
     int32_t pop = ui.popup_until && (int32_t)(ui.popup_until - fm1_ms) > 0;
     if (!pop) ui.popup_until = 0;
-    h = h_mix(h, (uint32_t)pop | ui.glo << 1 | (uint32_t)(ui.page == PG_SETTINGS) << 2);
+    h = h_mix(h, (uint32_t)pop | ui.glo << 1 | (uint32_t)(ui.page == PG_SETTINGS) << 2 |
+                     (uint32_t)(ui.page == PG_SOUND_EDIT) << 3 | (uint32_t)ui.snd_bank << 4);
     if (pop) return h_mixs(h, ui.popup);
+    if (ui.page == PG_SOUND_EDIT) {
+        uint32_t row = se_row();
+        for (i = 0; i < 4u; i++) h = h_mix(h, (uint32_t)j6_engine_get(SE_PARAM[row][i]));
+        return h;
+    }
     for (i = 0; i < 8u; i++) h = h_mix(h, (uint32_t)knobv[i]);
     return h;
 }
