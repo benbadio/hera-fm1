@@ -602,14 +602,36 @@ static void body_seq(void)
     }
     if (st.sel_step != J6_NONE) {
         if (ui.glo) {
-            h_text(4, 150, "GLO + F3 copy   G3 paste", H_ACC, H_BG);
-            h_text(4, 164, "A3 insert  B3 clear  C4 x2", H_ACC, H_BG);
+            h_text(4, 150, "GLO+ F3cp G3pst A3ins B3clr", H_ACC, H_BG);
+            h_text(4, 164, "C4:x2  D4:del  E4:undo/redo", H_ACC, H_BG);
         } else {
-            h_text(4, 150, "Keys add notes   SEQ: done", H_DIM, H_BG);
-            h_text(4, 164, "ENV: tie   PRESETS: move", H_DIM, H_BG);
+            /* Step Note Inspector: show exact pitches and step phrase */
+            const j6_step_t *ss = &pat->step[st.sel_step];
+            uint32_t ni, cnt = 0;
+            p = h_cat(b, "Notes:");
+            for (ni = 0; ni < J6_STEP_NOTES; ni++) {
+                if (ss->note[ni] == J6_NO_NOTE) continue;
+                p = h_cat(p, " ");
+                p = h_note(p, ss->note[ni]);
+                cnt++;
+            }
+            if (!cnt) h_cat(p, (ss->flags & J6_STF_TIE) ? " (tie)" : " (empty)");
+            h_text(4, 150, b, cnt ? H_TXT : H_DIM, H_BG);
+            if (j6_phr_on(ss->phrase)) {
+                p = h_cat(b, "Step phr S");
+                p = h_num(p, (int32_t)j6_phr_style(ss->phrase));
+                p = h_cat(p, " V");
+                p = h_num(p, (int32_t)j6_phr_var(ss->phrase));
+                h_text(4, 164, b, H_JORG, H_BG);
+            } else {
+                h_text(4, 164, "ENV: tie   SEQ: done", H_DIM, H_BG);
+            }
         }
+    } else if (ui.glo) {
+        h_text(4, 150, "GLO+ F3/G3:Last  A3/B3:Beat", H_ACC, H_BG);
+        h_text(4, 164, "C4/D4:Shuffle   E4:Undo", H_ACC, H_BG);
     } else {
-        h_text(4, 150, "PRESETS: pick a step to edit", H_DIM, H_BG);
+        h_text(4, 150, "PRESETS: step  +GLO: tools", H_DIM, H_BG);
         h_text(4, 164, "OCT: page   SEQ: patterns", H_DIM, H_BG);
     }
 }

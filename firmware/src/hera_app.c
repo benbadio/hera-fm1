@@ -222,13 +222,33 @@ static uint32_t page_key(uint32_t key, const j6_status_t *s)
     int32_t w = WHITE_STEP[key];
     if (ui.page == PG_SEQ) {                   /* the keys play, or enter notes in the selected step */
         if (s->sel_step != J6_NONE && ui.glo) {   /* step tools */
-            static const uint8_t TOOL[5] = {J6_CMD_STEP_COPY, J6_CMD_STEP_PASTE, J6_CMD_STEP_INSERT,
-                                            J6_CMD_STEP_CLEAR, J6_CMD_PATTERN_DUPL};
-            static const char *const TN[5] = {"Step copied", "Step pasted", "Step inserted", "Step cleared",
-                                              "Pattern doubled"};
-            if (w >= 0 && w < 5) {
+            static const uint8_t TOOL[7] = {J6_CMD_STEP_COPY, J6_CMD_STEP_PASTE, J6_CMD_STEP_INSERT,
+                                            J6_CMD_STEP_CLEAR, J6_CMD_PATTERN_DUPL, J6_CMD_STEP_DELETE, J6_CMD_UNDO};
+            static const char *const TN[7] = {"Step copied", "Step pasted", "Step inserted", "Step cleared",
+                                              "Pattern doubled", "Step deleted", "Undo / Redo"};
+            if (w >= 0 && w < 7) {
                 j6_engine_cmd(TOOL[w], 0);
                 ui_popup(TN[w], "");
+            }
+            return 1;
+        }
+        if (s->sel_step == J6_NONE && ui.glo && w >= 0 && w < 7) {
+            /* Direct J-6 pattern parameter shortcuts without menu diving */
+            if (w == 0 || w == 1) {
+                int32_t v = clampi(j6_engine_get(J6_P_LAST) + (w == 1 ? 1 : -1), 1, (int32_t)J6_STEPS);
+                j6_engine_set(J6_P_LAST, v);
+                popup_num("Last step", v);
+            } else if (w == 2 || w == 3) {
+                int32_t v = clampi(j6_engine_get(J6_P_BEAT) + (w == 3 ? 1 : -1), 0, J6_BEAT_COUNT - 1);
+                j6_engine_set(J6_P_BEAT, v);
+                set_popup_param("Step length", J6_P_BEAT);
+            } else if (w == 4 || w == 5) {
+                int32_t v = clampi(j6_engine_get(J6_P_SHUFFLE) + (w == 5 ? 5 : -5), J6_SHUFFLE_MIN, J6_SHUFFLE_MAX);
+                j6_engine_set(J6_P_SHUFFLE, v);
+                set_popup_param("Shuffle", J6_P_SHUFFLE);
+            } else if (w == 6) {
+                j6_engine_cmd(J6_CMD_UNDO, 0);
+                ui_popup("Undo / Redo", "");
             }
             return 1;
         }
@@ -371,8 +391,10 @@ static void leds(const j6_status_t *s)
     uint32_t rec = s->recording || s->seq_state == J6_SEQ_STANDBY || s->seq_state == J6_SEQ_COUNTIN;
     for (k = 0; k < 27u; k++) {
         uint32_t on = (s->keys_lit >> k) & 1u;
+        uint32_t dim = (s->keys_dim >> k) & 1u;   /* SQ-14: out-of-octave step notes glow dimly */
         if (ui.page == PG_SEQ || rec) {        /* the white keys' lights are the steps of this page (and while recording, on any page: the step that takes your notes flashes) */
             on = (fm1_in.notes >> k) & 1u;
+            if (s->sel_step != J6_NONE) on |= (s->keys_lit >> k) & 1u;
             if (WHITE_STEP[k] >= 0) {
                 uint32_t step = ui.seq_page * 16u + (uint32_t)WHITE_STEP[k];
                 const j6_pattern_t *p = j6_engine_pattern(s->pattern);
@@ -383,6 +405,7 @@ static void leds(const j6_status_t *s)
             }
         }
         fm1_led_key(KEY_LED(k), (int)on);
+        fm1_led_key_dim(KEY_LED(k), (int)(on ? 0u : dim));
     }
     fm1_led_key(BTN_PLAY, s->seq_state == J6_SEQ_PLAYING || (s->seq_state == J6_SEQ_STANDBY && blink));
     fm1_led_key(BTN_REC, s->recording || s->seq_state == J6_SEQ_STANDBY);

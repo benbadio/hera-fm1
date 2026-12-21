@@ -102,6 +102,8 @@ struct j6e_state {
     j6_global_t g;
     uint32_t g_dirty, g_changed;     /* PS-3 */
     uint32_t copy_save[2];           /* SQ-45 destinations to write (bit per pattern) */
+    j6_pattern_t undo_pat;           /* 1-level undo/redo snapshot (536 bytes) */
+    uint8_t undo_idx, undo_valid;
 
     /* panel */
     int8_t oct;
@@ -767,6 +769,14 @@ static void j6e_set_step_phrase(j6_pattern_t *p, uint32_t ph)
     j6_step_set_phrase(p, j6e_s.sel, ph);
 }
 
+static void j6e_undo_save(void)
+{
+    uint32_t cur = j6_seq_cur(&j6e_seq);
+    j6e_s.undo_pat = *j6_seq_pat(&j6e_seq, cur);
+    j6e_s.undo_idx = (uint8_t)cur;
+    j6e_s.undo_valid = 1u;
+}
+
 static void j6e_cmd(uint32_t cmd, int32_t arg)
 {
     uint32_t st = j6_seq_state(&j6e_seq), was, cur = j6_seq_cur(&j6e_seq);
@@ -786,6 +796,7 @@ static void j6e_cmd(uint32_t cmd, int32_t arg)
         else j6e_stop();
         break;
     case J6_CMD_REC:
+        if (!j6_seq_recording(&j6e_seq)) j6e_undo_save();
         j6_evq_clear(&j6e_s.q);
         j6_seq_rec(&j6e_seq, &j6e_s.q);
         j6e_route(&j6e_s.q, j6e_s.tick);
@@ -839,27 +850,53 @@ static void j6e_cmd(uint32_t cmd, int32_t arg)
         }
         break;
     case J6_CMD_STEP_CLEAR:                  /* SQ-16 */
-        if (j6e_step_edit()) j6_step_clear(&j6_seq_edit(&j6e_seq, cur)->step[j6e_s.sel]);
+        if (j6e_step_edit()) {
+            j6e_undo_save();
+            j6_step_clear(&j6_seq_edit(&j6e_seq, cur)->step[j6e_s.sel]);
+        }
         break;
     case J6_CMD_STEP_COPY:
         if (j6e_step_edit()) j6_seq_step_copy(&j6e_seq, j6e_s.sel);
         break;
     case J6_CMD_STEP_PASTE:
-        if (j6e_step_edit()) (void)j6_seq_step_paste(&j6e_seq, j6e_s.sel);
+        if (j6e_step_edit()) {
+            j6e_undo_save();
+            (void)j6_seq_step_paste(&j6e_seq, j6e_s.sel);
+        }
         break;
     case J6_CMD_STEP_INSERT:
-        if (j6e_step_edit()) j6_pattern_insert(j6_seq_edit(&j6e_seq, cur), j6e_s.sel);
+        if (j6e_step_edit()) {
+            j6e_undo_save();
+            j6_pattern_insert(j6_seq_edit(&j6e_seq, cur), j6e_s.sel);
+        }
+        break;
+    case J6_CMD_STEP_DELETE:
+        if (j6e_step_edit()) {
+            j6e_undo_save();
+            j6_pattern_delete_step(j6_seq_edit(&j6e_seq, cur), j6e_s.sel);
+        }
         break;
     case J6_CMD_PATTERN_DUPL:
+        j6e_undo_save();
         j6_pattern_dupl(j6_seq_edit(&j6e_seq, cur));
         break;
     case J6_CMD_PATTERN_CLEAR:               /* SQ-44 */
+        j6e_undo_save();
         j6_pattern_clear(j6_seq_edit(&j6e_seq, cur));
         j6e_load_pattern();
         break;
     case J6_CMD_PATTERN_INIT:                /* SQ-46: the sound too */
+        j6e_undo_save();
         j6_pattern_init(j6_seq_edit(&j6e_seq, cur));
         j6e_load_pattern();
+        break;
+    case J6_CMD_UNDO:
+        if (j6e_s.undo_valid && j6e_s.undo_idx == cur) {
+            j6_pattern_t prev = *j6_seq_pat(&j6e_seq, cur);
+            *j6_seq_edit(&j6e_seq, cur) = j6e_s.undo_pat;
+            j6e_s.undo_pat = prev;           /* second UNDO acts as REDO */
+            j6e_load_pattern();
+        }
         break;
     case J6_CMD_PATTERN_COPY:                /* SQ-45: saved by j6_engine_poll() */
         if (arg >= 0 && arg < (int32_t)J6_PATTERNS) {
