@@ -25,6 +25,10 @@
 /* storage: 65 sectors of 4 KiB in Felucca's data area (patterns 0..63, then the globals) */
 #define APP_STORE_LO 0x00097000u
 #define APP_STORE_HI (APP_STORE_LO + 65u * 0x1000u)
+#if !defined(DINGHY_HOST) && !defined(DINGHY_WEB)
+static int hera_sysex(const uint8_t *p, uint32_t n);
+#define APP_SYSEX_HOOK hera_sysex
+#endif
 #include "hera_wordmark.h"
 #include "platform.c"
 
@@ -438,6 +442,18 @@ static void splash(void)
 
 static uint32_t t_ui, t_led, t_splash;
 
+#if !defined(DINGHY_HOST) && !defined(DINGHY_WEB)
+static int hera_sysex(const uint8_t *p, uint32_t n)
+{
+    uint8_t reply[J6_SYSEX_MAX_REPLY];
+    int32_t rn = j6_sysex_handle(p, n, reply, sizeof reply);
+    if (rn <= 0) return 0;
+    (void)ota_wire_send(reply, (uint32_t)rn);
+    ui_popup("USB Sync", p[3] == 0x04u ? "saved to flash" : p[3] == 0x03u ? "receiving..." : "connected");
+    return 1;
+}
+#endif
+
 static void hera_setup(void)
 {
     j6_engine_init(hera_fx, J6_FX_MEM_LEN, &hera_store);
@@ -520,7 +536,7 @@ const char *web_param_value(uint32_t id, int32_t v)
     return web_vbuf;
 }
 uint32_t web_page(void) { return ui.page; }
-static uint8_t web_scratch_buf[64];
-uint8_t *web_scratch(void) { return web_scratch_buf; }   /* out buffer for j6_chord_raw and friends */
+static uint8_t web_scratch_buf[J6_PAT_BYTES];
+uint8_t *web_scratch(void) { return web_scratch_buf; }   /* out buffer for j6_chord_raw, slot sync */
 uint32_t web_status_size(void) { return (uint32_t)sizeof(j6_status_t); }
 #endif

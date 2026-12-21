@@ -927,6 +927,13 @@ int32_t j6_engine_write(uint32_t all);
  * short mute even while notes sound (j6_engine_poll() only saves them once silent). 0 = saved / nothing to do */
 int32_t j6_engine_save_globals(void);
 void j6_engine_factory_reset(void);              /* PS-4: defaults everywhere, written to storage */
+/* PS-5 backup / restore: export or import one slot (0..63 = J6_PAT_BYTES, 64 = J6_GLOBAL_BYTES). */
+int32_t j6_engine_export_slot(uint32_t slot, uint8_t *out, uint32_t max_len);
+int32_t j6_engine_import_slot(uint32_t slot, const uint8_t *in, uint32_t len);
+/* SysEx protocol handler (body = bytes between F0 and F7, header 0x7D 'H' 'R').
+ * Writes complete F0..F7 reply into reply[0..reply_cap-1]; returns reply length (>0), 0 if not ours. */
+#define J6_SYSEX_MAX_REPLY 384u
+int32_t j6_sysex_handle(const uint8_t *body, uint32_t len, uint8_t *reply, uint32_t reply_cap);
 /* the next MIDI message to send (main loop: while (j6_engine_midi_out(&a, &b, &c)) midi_send(a, b, c));
  * real-time messages have d1 = d2 = 0. Returns 1 if a message was taken. */
 uint32_t j6_engine_midi_out(uint8_t *st, uint8_t *d1, uint8_t *d2);

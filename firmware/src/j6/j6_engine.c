@@ -102,6 +102,8 @@ struct j6e_state {
     j6_global_t g;
     uint32_t g_dirty, g_changed;     /* PS-3 */
     uint32_t copy_save[2];           /* SQ-45 destinations to write (bit per pattern) */
+    uint8_t sx_half[272];            /* SysEx backup/restore half-0 staging buffer */
+    uint8_t sx_slot, sx_have0;
 
     /* panel */
     int8_t oct;
@@ -1656,4 +1658,174 @@ void j6_engine_set_tap(j6_tap_fn fn, void *ctx)
 {
     j6e_s.tap = fn;
     j6e_s.tap_ctx = ctx;
+}
+
+/* ---- USB SysEx backup / restore (PS-5) ------------------------------------------------------------ */
+
+static uint32_t j6e_pack7(const uint8_t *in, uint32_t n, uint8_t *out, uint32_t cap)
+{
+    uint32_t acc = 0, nb = 0, o = 0;
+    while (n--) {
+        acc |= (uint32_t)(*in++) << nb;
+        nb += 8u;
+        while (nb >= 7u) {
+            if (o < cap) out[o] = (uint8_t)(acc & 0x7Fu);
+            o++;
+            acc >>= 7;
+            nb -= 7u;
+        }
+    }
+    if (nb) {
+        if (o < cap) out[o] = (uint8_t)(acc & 0x7Fu);
+        o++;
+    }
+    return o;
+}
+
+static uint32_t j6e_unpack7(const uint8_t *in, uint32_t n, uint8_t *out, uint32_t max)
+{
+    uint32_t acc = 0, nb = 0, o = 0;
+    while (n--) {
+        acc |= (uint32_t)(*in++ & 0x7Fu) << nb;
+        nb += 7u;
+        while (nb >= 8u && o < max) {
+            out[o++] = (uint8_t)(acc & 0xFFu);
+            acc >>= 8;
+            nb -= 8u;
+        }
+    }
+    return o;
+}
+
+int32_t j6_engine_export_slot(uint32_t slot, uint8_t *out, uint32_t max_len)
+{
+    if (!j6e_s.inited || !out) return -1;
+    if (slot < J6_PATTERNS) {
+        if (max_len < J6_PAT_BYTES) return -1;
+        return (int32_t)j6_pattern_encode(j6_seq_pat(&j6e_seq, slot), out);
+    }
+    if (slot == J6_SLOT_GLOBAL) {
+        if (max_len < J6_GLOBAL_BYTES) return -1;
+        j6e_global_encode(&j6e_s.g, out);
+        return (int32_t)J6_GLOBAL_BYTES;
+    }
+    return -1;
+}
+
+int32_t j6_engine_import_slot(uint32_t slot, const uint8_t *in, uint32_t len)
+{
+    if (!j6e_s.inited || !in) return -1;
+    if (slot < J6_PATTERNS) {
+        j6_pattern_t tmp;
+        if (len != J6_PAT_BYTES || j6_pattern_decode(&tmp, in) != 0) return -1;
+        j6e_s.busy = 1;
+        J6E_PUBLISH();
+        *j6_seq_edit(&j6e_seq, slot) = tmp;
+        if (slot == j6_seq_cur(&j6e_seq)) j6e_load_pattern();
+        j6e_s.busy = 0;
+        J6E_PUBLISH();
+        return 0;
+    }
+    if (slot == J6_SLOT_GLOBAL) {
+        j6_global_t tg;
+        if (len != J6_GLOBAL_BYTES || j6e_global_decode(&tg, in) != 0) return -1;
+        j6e_s.busy = 1;
+        J6E_PUBLISH();
+        j6e_s.g = tg;
+        j6e_s.g_dirty = 1;
+        j6e_s.g_changed = j6e_s.frames;
+        j6_seq_set_countin(&j6e_seq, j6e_s.g.cnti);
+        j6_synth_set(&j6e_synth, J6_SP_TUNE10, j6e_s.g.tune10);
+        j6e_apply_vel();
+        j6e_s.busy = 0;
+        J6E_PUBLISH();
+        return 0;
+    }
+    return -1;
+}
+
+/* Frame (between F0 and F7): 0x7D 'H' 'R' <cmd> ...
+ *   0x01 PING                         -> F0 7D 'H' 'R' 0x81 0x01 0x00 64 <cur> F7
+ *   0x02 GET  <slot 0..64> <half 0..1>-> F0 7D 'H' 'R' 0x82 <slot> <half> <pack7> <chk7> F7
+ *   0x03 PUT  <slot 0..64> <half 0..1> <pack7> <chk7> -> F0 7D 'H' 'R' 0x83 <slot> <half> <rc> F7
+ *   0x04 COMMIT                       -> F0 7D 'H' 'R' 0x84 <rc> F7 */
+int32_t j6_sysex_handle(const uint8_t *body, uint32_t len, uint8_t *reply, uint32_t reply_cap)
+{
+    uint32_t cmd, o = 0;
+    if (!body || !reply || len < 4u || reply_cap < 12u) return 0;
+    if (body[0] != 0x7Du || body[1] != 0x48u || body[2] != 0x52u) return 0;
+    cmd = body[3];
+    reply[o++] = 0xF0u;
+    reply[o++] = 0x7Du;
+    reply[o++] = 0x48u;
+    reply[o++] = 0x52u;
+    if (cmd == 0x01u) {
+        reply[o++] = 0x81u & 0x7Fu;
+        reply[o++] = 1u;
+        reply[o++] = 1u;
+        reply[o++] = (uint8_t)J6_PATTERNS;
+        reply[o++] = (uint8_t)j6_seq_cur(&j6e_seq);
+        reply[o++] = 0xF7u;
+        return (int32_t)o;
+    }
+    if (cmd == 0x02u && len >= 6u) {
+        uint8_t raw[J6_PAT_BYTES];
+        uint32_t slot = body[4], half = body[5], off, chunk, pk, i;
+        int32_t rlen = j6_engine_export_slot(slot, raw, sizeof raw);
+        uint8_t chk = 0;
+        if (rlen <= 0) return 0;
+        off = half ? 272u : 0u;
+        if (off >= (uint32_t)rlen) return 0;
+        chunk = (uint32_t)rlen - off > 272u ? 272u : (uint32_t)rlen - off;
+        reply[o++] = 0x42u;
+        reply[o++] = (uint8_t)slot;
+        reply[o++] = (uint8_t)half;
+        pk = j6e_pack7(raw + off, chunk, reply + o, reply_cap > o + 2u ? reply_cap - o - 2u : 0u);
+        if (o + pk + 2u > reply_cap) return 0;
+        for (i = 0; i < pk; i++) chk ^= reply[o + i];
+        o += pk;
+        reply[o++] = (uint8_t)(chk & 0x7Fu);
+        reply[o++] = 0xF7u;
+        return (int32_t)o;
+    }
+    if (cmd == 0x03u && len >= 8u) {
+        uint32_t slot = body[4], half = body[5], plen = len - 7u, i;
+        uint8_t chk = 0, rc = 1u;
+        for (i = 0; i < plen; i++) chk ^= body[6u + i];
+        if ((chk & 0x7Fu) == (body[len - 1u] & 0x7Fu)) {
+            if (slot == J6_SLOT_GLOBAL && half == 0u) {
+                uint8_t gbuf[J6_GLOBAL_BYTES];
+                if (j6e_unpack7(body + 6u, plen, gbuf, J6_GLOBAL_BYTES) == J6_GLOBAL_BYTES &&
+                    j6_engine_import_slot(J6_SLOT_GLOBAL, gbuf, J6_GLOBAL_BYTES) == 0)
+                    rc = 0u;
+            } else if (slot < J6_PATTERNS && half == 0u) {
+                if (j6e_unpack7(body + 6u, plen, j6e_s.sx_half, 272u) == 272u) {
+                    j6e_s.sx_slot = (uint8_t)slot;
+                    j6e_s.sx_have0 = 1u;
+                    rc = 0u;
+                }
+            } else if (slot < J6_PATTERNS && half == 1u && j6e_s.sx_have0 && j6e_s.sx_slot == slot) {
+                uint8_t full[J6_PAT_BYTES];
+                for (i = 0; i < 272u; i++) full[i] = j6e_s.sx_half[i];
+                if (j6e_unpack7(body + 6u, plen, full + 272u, 272u) == 272u &&
+                    j6_engine_import_slot(slot, full, J6_PAT_BYTES) == 0)
+                    rc = 0u;
+                j6e_s.sx_have0 = 0u;
+            }
+        }
+        reply[o++] = 0x43u;
+        reply[o++] = (uint8_t)slot;
+        reply[o++] = (uint8_t)half;
+        reply[o++] = rc;
+        reply[o++] = 0xF7u;
+        return (int32_t)o;
+    }
+    if (cmd == 0x04u) {
+        int32_t wr = j6_engine_write(1u);
+        reply[o++] = 0x44u;
+        reply[o++] = wr == 0 ? 0u : 1u;
+        reply[o++] = 0xF7u;
+        return (int32_t)o;
+    }
+    return 0;
 }
