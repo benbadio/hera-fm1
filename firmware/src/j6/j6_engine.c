@@ -130,6 +130,7 @@ struct j6e_state {
     uint8_t prev_chord[J6_CHORD_NOTES];           /* last voiced chord for smooth voice-leading */
     uint8_t prev_chord_n;
     uint8_t mvel[128];               /* MIDI-in velocity per note (direct notes, MI-3) */
+    uint8_t mchord_key;              /* last incoming MIDI note triggering a chord, J6_NO_NOTE */
 
     /* sounding */
     j6e_direct_t dir[J6E_DIRECT_MAX];
@@ -212,6 +213,9 @@ static const j6_param_info_t j6e_params[J6_P_COUNT] = {
     {0, (int16_t)J6_VOICE_COUNT - 1, 0, 0, "Voic"},
     {0, 3, 0, 0, "Inv"},
     {0, 1, 1, 0, "CoMP"},
+    {0, 1, 0, 0, "Ch.tx"},
+    {0, 1, 0, 0, "Mi.Ch"},
+    {0, 1, 0, 0, "Mi.CC"},
     {J6_OCT_MIN, J6_OCT_MAX, 0, 0, "Oct"},
     {0, 1, 0, 0, "HOLd"},
     {0, 1, 0, 0, "CHrd"},
@@ -481,11 +485,14 @@ uint32_t j6_engine_midi_out(uint8_t *st, uint8_t *d1, uint8_t *d2)
     return 1;
 }
 
+/* MIDI CC mapping for the 8 J-6 knobs when J6_MIDI_OPT_MIDI_CC is enabled */
+static const uint8_t j6e_knob_cc[J6_KNOBS] = {74, 71, 72, 73, 94, 12, 91, 13};
+
 /* MI-2 / design 8.3: which producers are heard on MIDI out */
 static uint32_t j6e_src_out(uint32_t src)
 {
     if (src == J6_SRC_MIDI) return 0;
-    if (src == J6_SRC_CHORD) return J6_CFG_CHORD_MIDI_OUT ? 1u : 0u;
+    if (src == J6_SRC_CHORD) return (J6_CFG_CHORD_MIDI_OUT || (j6e_s.g.midi_opts & J6_MIDI_OPT_CHORD_TX)) ? 1u : 0u;
     return src < J6_SRC_COUNT;
 }
 
@@ -788,6 +795,22 @@ static uint32_t j6e_live_notes(uint8_t *notes, uint8_t *srcs, uint8_t *vels)
     }
     m = j6_held_get(&j6e_hmidi, ids);
     for (i = 0; i < m; i++) {
+        if (j6e_s.chord && (j6e_s.g.midi_opts & J6_MIDI_OPT_MIDI_CHORD)) {
+            uint8_t cn[J6_CHORD_NOTES];
+            int32_t key = (int32_t)ids[i] - J6_KEY_BASE_NOTE;
+            uint32_t c = j6_chord_notes(j6e_s.g.chord_set, key, 0, j6e_s.g.key, cn, NULL), ci;
+            uint8_t v = j6e_s.mvel[ids[i]] ? j6e_s.mvel[ids[i]] : j6e_s.g.velo;
+            for (ci = 0; ci < c && n < J6_HELD_MAX; ci++) {
+                for (j = 0; j < n; j++)
+                    if (notes[j] == cn[ci]) break;
+                if (j < n) continue;
+                notes[n] = cn[ci];
+                srcs[n] = J6_SRC_CHORD;
+                vels[n] = v;
+                n++;
+            }
+            continue;
+        }
         for (j = 0; j < n; j++)
             if (notes[j] == ids[i]) break;
         if (j < n || ids[i] > 127u) continue;
@@ -1182,6 +1205,10 @@ static void j6e_set(uint32_t param, int32_t v)
         uint32_t k = param - J6_P_KNOB0;
         if (rp->knob[k] != (uint8_t)v) j6_seq_edit(&j6e_seq, cur)->knob[k] = (uint8_t)v;
         j6_synth_set(&j6e_synth, k, v);
+        if (j6e_s.g.midi_opts & J6_MIDI_OPT_MIDI_CC) {
+            uint32_t ch = (uint32_t)(j6e_s.g.ch - 1u) & 0x0Fu;
+            j6e_mo(0xB0u | ch, j6e_knob_cc[k], (uint32_t)v);
+        }
         return;
     }
     if (param >= J6_P_SAW && param <= J6_P_LFO_PITCH) {
@@ -1330,6 +1357,21 @@ static void j6e_set(uint32_t param, int32_t v)
         j6e_s.g.opts = (uint8_t)(v ? (j6e_s.g.opts & ~J6_OPT_COMPASS_OFF) : (j6e_s.g.opts | J6_OPT_COMPASS_OFF));
         j6e_mark_global();
         break;
+    case J6_P_CHORD_TX:
+        j6e_s.g.midi_opts = (uint8_t)(v ? (j6e_s.g.midi_opts | J6_MIDI_OPT_CHORD_TX) : (j6e_s.g.midi_opts & ~J6_MIDI_OPT_CHORD_TX));
+        j6e_mark_global();
+        break;
+    case J6_P_MIDI_CHORD:
+        j6e_s.g.midi_opts = (uint8_t)(v ? (j6e_s.g.midi_opts | J6_MIDI_OPT_MIDI_CHORD) : (j6e_s.g.midi_opts & ~J6_MIDI_OPT_MIDI_CHORD));
+        j6_held_mono(&j6e_hmidi, (j6e_s.chord && (j6e_s.g.midi_opts & J6_MIDI_OPT_MIDI_CHORD)) ? 1u : 0u);
+        j6_held_latch(&j6e_hmidi, j6e_s.hold);
+        j6e_live_update();
+        j6e_mark_global();
+        break;
+    case J6_P_MIDI_CC:
+        j6e_s.g.midi_opts = (uint8_t)(v ? (j6e_s.g.midi_opts | J6_MIDI_OPT_MIDI_CC) : (j6e_s.g.midi_opts & ~J6_MIDI_OPT_MIDI_CC));
+        j6e_mark_global();
+        break;
     case J6_P_OCT:
         j6e_s.oct = (int8_t)v;
         break;
@@ -1342,6 +1384,10 @@ static void j6e_set(uint32_t param, int32_t v)
             j6e_s.chord = (uint8_t)v;
             j6_held_mono(&j6e_hkeys, (uint32_t)v);
             j6_held_latch(&j6e_hkeys, j6e_s.hold);
+            if (j6e_s.g.midi_opts & J6_MIDI_OPT_MIDI_CHORD) {
+                j6_held_mono(&j6e_hmidi, (uint32_t)v);
+                j6_held_latch(&j6e_hmidi, j6e_s.hold);
+            }
             for (i = 0; i < J6_KEY_COUNT; i++) j6e_s.kid[i] = J6E_ID_NONE;
             j6e_rec_held();
             j6e_live_update();
@@ -1400,6 +1446,9 @@ int32_t j6_engine_get(uint32_t param)
     case J6_P_VOICING: return (int32_t)((j6e_s.g.opts & J6_OPT_VOICING_MASK) >> J6_OPT_VOICING_SHIFT);
     case J6_P_INVERSION: return (int32_t)((j6e_s.g.opts & J6_OPT_INV_MASK) >> J6_OPT_INV_SHIFT);
     case J6_P_COMPASS: return (j6e_s.g.opts & J6_OPT_COMPASS_OFF) ? 0 : 1;
+    case J6_P_CHORD_TX: return (j6e_s.g.midi_opts & J6_MIDI_OPT_CHORD_TX) ? 1 : 0;
+    case J6_P_MIDI_CHORD: return (j6e_s.g.midi_opts & J6_MIDI_OPT_MIDI_CHORD) ? 1 : 0;
+    case J6_P_MIDI_CC: return (j6e_s.g.midi_opts & J6_MIDI_OPT_MIDI_CC) ? 1 : 0;
     case J6_P_OCT: return j6e_s.oct;
     case J6_P_HOLD: return j6e_s.hold;
     case J6_P_CHORD: return j6e_s.chord;
@@ -1426,7 +1475,19 @@ static void j6e_midi_note(uint32_t note, uint32_t vel)
     if (vel) {
         j6e_s.mvel[note] = (uint8_t)vel;
         j6e_s.last_note = (uint8_t)note;
-        if (j6_seq_recording(&j6e_seq)) {                           /* D7: recording before step edit */
+        if (j6e_s.chord && (j6e_s.g.midi_opts & J6_MIDI_OPT_MIDI_CHORD)) {
+            uint8_t cn[J6_CHORD_NOTES], tag = J6_NO_CHORD;
+            uint32_t c = j6_chord_notes(j6e_s.g.chord_set, (int32_t)note - J6_KEY_BASE_NOTE, 0, j6e_s.g.key, cn, &tag);
+            j6e_s.last_chord = tag;
+            if (c) j6e_s.last_note = cn[0];
+            if (c && j6_seq_recording(&j6e_seq)) {
+                j6_seq_rec_input(&j6e_seq, cn, c, tag, j6e_rec_phrase());
+            } else if (c && j6e_step_edit()) {
+                j6_pattern_t *p = j6e_edit_begin(&was);
+                uint32_t r = j6_step_key_chord(p, j6e_s.sel, cn, c, tag);
+                j6e_edit_end(was, r != J6_EDIT_NONE && r != J6_EDIT_FULL);
+            }
+        } else if (j6_seq_recording(&j6e_seq)) {                    /* D7: recording before step edit */
             uint8_t n8 = (uint8_t)note;
             j6_seq_rec_input(&j6e_seq, &n8, 1, J6_NO_CHORD, j6e_rec_phrase());
         } else if (j6e_step_edit()) {
@@ -1497,6 +1558,17 @@ static void j6e_midi(uint32_t port, uint32_t st, uint32_t d1, uint32_t d2)
             j6_held_clear(&j6e_hmidi);
             j6e_rec_held();
             j6e_live_update();
+        } else if (j6e_s.g.midi_opts & J6_MIDI_OPT_MIDI_CC) {
+            uint32_t k;
+            for (k = 0; k < J6_KNOBS; k++) {
+                if (d1 == j6e_knob_cc[k]) {
+                    uint32_t cur = j6_seq_cur(&j6e_seq);
+                    if (j6_seq_pat(&j6e_seq, cur)->knob[k] != (uint8_t)d2)
+                        j6_seq_edit(&j6e_seq, cur)->knob[k] = (uint8_t)d2;
+                    j6_synth_set(&j6e_synth, k, (int32_t)d2);   /* apply without MIDI CC echo */
+                    break;
+                }
+            }
         }
     }
 }
@@ -1690,6 +1762,7 @@ static void j6e_global_encode(const j6_global_t *g, uint8_t *b)
     b[14] = (uint8_t)g->key;
     b[15] = g->pattern;
     b[16] = g->opts;
+    b[17] = g->midi_opts;
 }
 
 static int32_t j6e_global_decode(j6_global_t *g, const uint8_t *b)
@@ -1713,6 +1786,7 @@ static int32_t j6e_global_decode(j6_global_t *g, const uint8_t *b)
     g->pattern = (uint8_t)(b[15] < J6_PATTERNS ? b[15] : 0u);
     g->opts = (uint8_t)(b[16] & (J6_OPT_HOLD_KEEP | J6_OPT_CHORD_RETRIG |
                                   J6_OPT_VOICING_MASK | J6_OPT_INV_MASK | J6_OPT_COMPASS_OFF));
+    g->midi_opts = (uint8_t)(b[17] & (J6_MIDI_OPT_CHORD_TX | J6_MIDI_OPT_MIDI_CHORD | J6_MIDI_OPT_MIDI_CC));
     return 0;
 }
 

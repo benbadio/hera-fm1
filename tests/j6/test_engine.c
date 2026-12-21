@@ -2159,6 +2159,48 @@ static void test_sound_designer_engine(void)
     CHECK_EQ(j6_engine_get(J6_P_LFO_VCF), 64);
 }
 
+static void test_midi_chord_brain(void)
+{
+    uint32_t from;
+    eng();
+    /* 1. Chord MIDI out transmits all block chord notes */
+    j6_engine_set(J6_P_CHORD, 1);
+    j6_engine_set(J6_P_CHORD_TX, 1);
+    apply();
+    MON = 0;
+    key_tap(0);                                            /* set 1 key C: 48 55 62 64 */
+    CHECK_EQ(mo_count(0x90, 48, 0), 1u);
+    CHECK_EQ(mo_count(0x90, 55, 0), 1u);
+    CHECK_EQ(mo_count(0x90, 62, 0), 1u);
+    CHECK_EQ(mo_count(0x90, 64, 0), 1u);
+    CHECK_EQ(mo_count(0x80, 48, 0), 1u);
+    CHECK(tap_balanced());
+    /* 2. External MIDI note triggers chord mode when MIDI_CHORD is on */
+    j6_engine_set(J6_P_MIDI_CHORD, 1);
+    apply();
+    from = TLN;
+    MON = 0;
+    j6_engine_midi_in(J6_PORT_USB, 0x90, 60, 90);
+    apply();
+    j6_engine_midi_in(J6_PORT_USB, 0x80, 60, 0);
+    apply();
+    CHECK_EQ(notes_of(J6_SRC_CHORD, from), 4u);
+    CHECK_EQ(mo_count(0x90, 48, 0), 1u);
+    CHECK(tap_balanced());
+    /* 3. Bidirectional Knob MIDI CC (no echo loop on receive) */
+    j6_engine_set(J6_P_MIDI_CC, 1);
+    apply();
+    MON = 0;
+    j6_engine_set(J6_P_KNOB0 + J6_KNOB_CUTOFF, 88);
+    apply();
+    CHECK_EQ(mo_count(0xB0, 74, 0), 1u);
+    MON = 0;
+    j6_engine_midi_in(J6_PORT_USB, 0xB0, 74, 42);
+    apply();
+    CHECK_EQ(j6_engine_get(J6_P_KNOB0 + J6_KNOB_CUTOFF), 42);
+    CHECK_EQ(mo_count(0xB0, 74, 0), 0u);                   /* no echo loop */
+}
+
 int main(void)
 {
     RUN(test_chord_key_block_chord);
@@ -2196,5 +2238,6 @@ int main(void)
     RUN(test_sysex_backup_restore);
     RUN(test_phrase_studio_and_prob);
     RUN(test_sound_designer_engine);
+    RUN(test_midi_chord_brain);
     return j6t_report("engine");
 }

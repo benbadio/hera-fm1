@@ -600,7 +600,8 @@ typedef struct {
     int8_t key;                      /* KEY transpose -12..12 [ASSUMED global] */
     uint8_t pattern;                 /* pattern selected at power-off, 0..63 */
     uint8_t opts;                    /* J6_OPT_* owner options (docs/J6_DECISIONS.md) */
-} j6_global_t;                       /* 16 bytes */
+    uint8_t midi_opts;               /* J6_MIDI_OPT_* MIDI options */
+} j6_global_t;                       /* 17 bytes */
 #define J6_OPT_HOLD_KEEP 0x01u       /* HoLd.E = KEEP: entering step edit leaves the HOLD latch on (D1) */
 #define J6_OPT_CHORD_RETRIG 0x02u    /* cHd.L = OFF: a chord change retriggers shared notes too (D3) */
 #define J6_OPT_VOICING_SHIFT 2u      /* bits 2..3: J6_VOICE_* (0..3) */
@@ -608,6 +609,9 @@ typedef struct {
 #define J6_OPT_INV_SHIFT 4u          /* bits 4..5: chord inversion (0..3) */
 #define J6_OPT_INV_MASK 0x30u
 #define J6_OPT_COMPASS_OFF 0x40u     /* CoMP = OFF: hide harmonic next-chord compass hints */
+#define J6_MIDI_OPT_CHORD_TX 0x01u   /* transmit live Chord Mode block chords on MIDI out (MI-2) */
+#define J6_MIDI_OPT_MIDI_CHORD 0x02u /* expand incoming MIDI notes through Chord Mode (relaxes CH-9) */
+#define J6_MIDI_OPT_MIDI_CC 0x04u    /* send and receive MIDI CC for K1..K4 synth/FX knobs */
 #define J6_GLOBAL_FORMAT 1u
 #define J6_GLOBAL_BYTES 32u          /* encoded size in storage (format byte + fields + zero padding) */
 
@@ -904,6 +908,9 @@ enum {
     J6_P_VOICING,         /* J6_VOICE_* chord voicing mode */
     J6_P_INVERSION,       /* chord inversion 0..3 */
     J6_P_COMPASS,         /* harmonic next-chord LED & Chord Map guide: 1 = On, 0 = Off */
+    J6_P_CHORD_TX,        /* send live block chords on MIDI out: 0 = Off, 1 = On */
+    J6_P_MIDI_CHORD,      /* incoming MIDI notes trigger Chord Mode: 0 = Off, 1 = On */
+    J6_P_MIDI_CC,         /* bidirectional MIDI CC for K1..K4 knobs: 0 = Off, 1 = On */
     /* panel state (not saved, HD-4) */
     J6_P_OCT,             /* octave -3..3 */
     J6_P_HOLD,            /* HOLD latch 0/1 (outside step edit) */
